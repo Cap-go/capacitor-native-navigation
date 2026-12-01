@@ -71,6 +71,7 @@ final class ScrollLayoutTestBridge: NSObject, CAPBridgeProtocol {
     func registerPluginType(_: CAPPlugin.Type) {}
     func registerPluginInstance(_: CAPPlugin) {}
     func showAlertWith(title: String, message: String, buttonTitle: String) {}
+    func registerCallInterceptor(_ name: String, handler: @escaping ([String: Any]) -> Void) {}
     func presentVC(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)?) {
         viewController?.present(viewControllerToPresent, animated: flag, completion: completion)
     }

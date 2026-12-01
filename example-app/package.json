@@ -16,17 +16,16 @@
     "cap:android": "cd .. && bun run example:android"
   },
   "dependencies": {
-    "@capacitor/android": "^8.5.2",
-    "@capacitor/core": "^8.5.2",
-    "@capacitor/ios": "^8.5.2",
-    "@capacitor/splash-screen": "8.0.0",
-    "@capgo/capacitor-native-navigation": "file:..",
-    "@capgo/capacitor-updater": "^8.51.21"
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/splash-screen": "^9.0.2",
+    "@capgo/capacitor-native-navigation": "file:.."
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",
-    "@capacitor/cli": "^8.5.2",
-    "vite": "^8.3.0",
+    "@capacitor/cli": "^9.0.0",
+    "vite": "^8.4.0",
     "typescript": "^7.0.2"
   }
 }
