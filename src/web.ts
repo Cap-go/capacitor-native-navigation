@@ -273,9 +273,10 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         this.emitSearch(field?.value ?? '', 'submit');
       });
       // The row is taller than the 36px field: a tap anywhere on it focuses the field (44px+ target).
-      form.addEventListener('pointerdown', (event) => {
+      // `click` only fires for a completed tap, so a touch that turns into a scroll never opens the
+      // keyboard, and focusing inside the click keeps it within the user gesture.
+      form.addEventListener('click', (event) => {
         if (event.target === form) {
-          event.preventDefault();
           form?.querySelector('input')?.focus();
         }
       });
