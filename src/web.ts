@@ -202,10 +202,32 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         background: rgba(120, 120, 128, 0.16);
         color: light-dark(#111827, #f8fafc);
         background: light-dark(rgba(120, 120, 128, 0.16), rgba(120, 120, 128, 0.32));
+        -webkit-appearance: none;
+        appearance: none;
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+        transition: background-color 160ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+      #cap-native-navigation-search input::placeholder {
+        color: rgba(60, 60, 67, 0.6);
+        color: light-dark(rgba(60, 60, 67, 0.6), rgba(235, 235, 245, 0.6));
+        opacity: 1;
+      }
+      #cap-native-navigation-search input:focus {
+        background: rgba(120, 120, 128, 0.24);
+        background: light-dark(rgba(120, 120, 128, 0.24), rgba(120, 120, 128, 0.4));
       }
       #cap-native-navigation-search input:focus-visible {
         outline: 2px solid #0a84ff;
         outline-offset: 1px;
+      }
+      #cap-native-navigation-search input:disabled {
+        opacity: 0.5;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #cap-native-navigation-search input {
+          transition: none;
+        }
       }
     `;
     document.head.append(style);
@@ -250,6 +272,14 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         const field = form?.querySelector('input');
         this.emitSearch(field?.value ?? '', 'submit');
       });
+      // The row is taller than the 36px field: a tap anywhere on it focuses the field (44px+ target).
+      // `click` only fires for a completed tap, so a touch that turns into a scroll never opens the
+      // keyboard, and focusing inside the click keeps it within the user gesture.
+      form.addEventListener('click', (event) => {
+        if (event.target === form) {
+          form?.querySelector('input')?.focus();
+        }
+      });
       form.append(input);
       document.body.append(form);
     }
@@ -275,8 +305,9 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     const edges = tabbarVisible ? this.tabbarEdges() : { left: 0, right: 0, bottom: 0, cross: 0 };
     form.style.top = `calc(env(safe-area-inset-top, 0px) + ${Math.max(0, navbarHeight - row)}px)`;
     form.style.height = `${row}px`;
-    form.style.left = `${16 + edges.left}px`;
-    form.style.right = `${16 + edges.right}px`;
+    // Keep the field clear of the notch and rounded corners in landscape.
+    form.style.left = `calc(env(safe-area-inset-left, 0px) + ${16 + edges.left}px)`;
+    form.style.right = `calc(env(safe-area-inset-right, 0px) + ${16 + edges.right}px)`;
   }
 
   private emitSearch(text: string, reason: 'input' | 'submit' | 'cancel'): void {

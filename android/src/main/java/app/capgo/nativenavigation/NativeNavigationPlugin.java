@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
@@ -21,6 +22,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -38,8 +40,11 @@ import android.view.WindowInsets;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -99,6 +104,9 @@ public class NativeNavigationPlugin extends Plugin {
     private View navbarGlassSurface;
     private View tabbarGlassSurface;
     private ImageView transitionSnapshot;
+    /** Running finish animation and its one-shot cleanup; a new transition completes them first. */
+    private ValueAnimator activeTransitionAnimator;
+    private Runnable activeTransitionFinish;
     private boolean enabled = true;
     private boolean navbarVisible = false;
     private NavbarScrollSupport.ScrollBehavior navbarScrollBehavior = NavbarScrollSupport.ScrollBehavior.NONE;
@@ -149,6 +157,11 @@ public class NativeNavigationPlugin extends Plugin {
     private boolean tabbarChromeHideAnimating = false;
     private boolean tabbarDisableIndicator = false;
     private Integer tabbarIndicatorColor = null;
+    private Integer tabbarRippleColor = null;
+    /** Tab whose indicator should grow in on the next render (bars without the sliding capsule). */
+    private int tabIndicatorEnterIndex = -1;
+    /** Badge values from the last render, keyed by tab id, so a newly shown badge can pop in. */
+    private Map<String, String> renderedTabBadges = null;
     private String tabbarLabelVisibilityMode = "labeled";
     private boolean tabbarIconsVisible = true;
     private int tabLabelRowHeightPx;
@@ -448,6 +461,7 @@ public class NativeNavigationPlugin extends Plugin {
             badgeTextColor = colorOption(call, colors, "badgeTextColor", "badgeText", Color.WHITE);
             tabbarDisableIndicator = call.getBoolean("disableIndicator", false);
             tabbarIndicatorColor = colorOption(call, colors, "indicatorColor", "indicator", null);
+            tabbarRippleColor = colorOption(call, colors, "rippleColor", "ripple", null);
             tabbarMinimizeOnScroll = "onScrollDown".equals(call.getString("minimizeBehavior", "never"));
             tabbarDragToSelect = call.getBoolean("dragToSelect", true);
             tabbarEdgeBlur = call.getBoolean("edgeBlur", false);
@@ -541,6 +555,8 @@ public class NativeNavigationPlugin extends Plugin {
                 return;
             }
 
+            // Land a running transition first so its snapshot, translation and promise are settled.
+            completeActiveTransition();
             activeTransitionId = call.getString("id", "transition-" + System.currentTimeMillis());
             activeTransitionDirection = call.getString("direction", "forward");
             Double duration = call.getDouble("duration");
@@ -597,6 +613,7 @@ public class NativeNavigationPlugin extends Plugin {
             }
             // A new route starts at the top; a stale offset would block the gesture.
             pullToRefresh.resetWebScroll();
+            completeActiveTransition();
 
             String transitionId = call.getString(
                 "id",
@@ -622,57 +639,140 @@ public class NativeNavigationPlugin extends Plugin {
                 );
                 return;
             }
-            float startTranslation;
-            float snapshotEndTranslation;
-            if ("back".equals(direction)) {
-                startTranslation = -width * 0.3f;
-                snapshotEndTranslation = width;
-            } else if ("tab".equals(direction) || "root".equals(direction) || "none".equals(direction)) {
-                startTranslation = 0;
-                snapshotEndTranslation = 0;
-            } else {
-                startTranslation = width;
-                snapshotEndTranslation = -width * 0.3f;
+            boolean rtl = webView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            TransitionMotionSupport.Plan plan = TransitionMotionSupport.plan(direction, width, rtl);
+            ImageView snapshot = transitionSnapshot;
+            FrameLayout root = contentRoot();
+            ColorDrawable snapshotDim = null;
+            View scrim = null;
+            if (snapshot != null && root != null && !plan.crossfade) {
+                if (plan.incomingOnTop) {
+                    // Push: the old page dims as the new one covers it.
+                    snapshotDim = new ColorDrawable(Color.BLACK);
+                    snapshotDim.setAlpha(0);
+                    snapshot.setForeground(snapshotDim);
+                } else {
+                    // Pop: the old page slides off and uncovers the dimmed page underneath.
+                    scrim = new View(getContext());
+                    scrim.setBackgroundColor(Color.BLACK);
+                    scrim.setAlpha(plan.dimFrom);
+                    root.addView(
+                        scrim,
+                        root.indexOfChild(snapshot),
+                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    );
+                }
             }
 
-            boolean stationaryTransition = isStationaryTransition(direction);
-            webView.setTranslationX(startTranslation);
-            webView.setAlpha(stationaryTransition ? 1f : 0.01f);
-            View snapshot = transitionSnapshot;
+            webView.setTranslationX(plan.incomingStartX);
+            // The page is opaque from the first frame: the snapshot covers or uncovers it, no fade.
+            webView.setAlpha(1f);
             JSObject event = transitionEvent(transitionId, direction, durationMs);
-            Runnable finish = () -> {
-                FrameLayout root = contentRoot();
-                if (root != null && transitionSnapshot != null) {
-                    root.removeView(transitionSnapshot);
+            View finalScrim = scrim;
+            Runnable finish = oneShot(() -> {
+                if (finalScrim != null && finalScrim.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) finalScrim.getParent()).removeView(finalScrim);
                 }
-                restoreTransitionRootBackground();
-                transitionSnapshot = null;
-                activeTransitionId = null;
-                activeZoomSourceFrame = null;
+                releaseTransitionSnapshot(snapshot);
                 webView.setTranslationX(0);
                 webView.setAlpha(1f);
                 notifyListeners("transitionEnd", event);
                 call.resolve(event);
-            };
+            });
 
             if (durationMs == 0) {
                 finish.run();
                 return;
             }
 
-            webView.animate().translationX(0).alpha(1f).setDuration(durationMs).start();
-            if (snapshot != null) {
-                snapshot
-                    .animate()
-                    .translationX(snapshotEndTranslation)
-                    .alpha(stationaryTransition ? 0f : 0.75f)
-                    .setDuration(durationMs)
-                    .withEndAction(finish)
-                    .start();
-            } else {
-                webView.postDelayed(finish, durationMs);
-            }
+            ColorDrawable dim = snapshotDim;
+            ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(durationMs);
+            // Material emphasized easing: a quick start that settles gently, like a platform page change.
+            animator.setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
+            animator.addUpdateListener((animation) -> {
+                float progress = (float) animation.getAnimatedValue();
+                float incomingX = plan.incomingStartX * (1f - progress);
+                webView.setTranslationX(incomingX);
+                if (snapshot != null) {
+                    float snapshotX = plan.snapshotEndX * progress;
+                    snapshot.setTranslationX(snapshotX);
+                    if (plan.crossfade) {
+                        snapshot.setAlpha(1f - progress);
+                    } else if (plan.incomingOnTop) {
+                        float[] range = TransitionMotionSupport.uncoveredSnapshotRange(incomingX, snapshotX, width, rtl);
+                        snapshot.setClipBounds(new Rect(Math.round(range[0]), 0, Math.round(range[1]), snapshot.getHeight()));
+                    }
+                }
+                if (dim != null) {
+                    dim.setAlpha(Math.round(255 * (plan.dimFrom + (plan.dimTo - plan.dimFrom) * progress)));
+                }
+                if (finalScrim != null) {
+                    finalScrim.setAlpha(plan.dimFrom + (plan.dimTo - plan.dimFrom) * progress);
+                }
+            });
+            animator.addListener(
+                new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        finish.run();
+                    }
+                }
+            );
+            activeTransitionAnimator = animator;
+            activeTransitionFinish = finish;
+            animator.start();
         });
+    }
+
+    /** Wraps a cleanup so the animation end and an interruption cannot both run it. */
+    private static Runnable oneShot(Runnable runnable) {
+        boolean[] ran = { false };
+        return () -> {
+            if (ran[0]) {
+                return;
+            }
+            ran[0] = true;
+            runnable.run();
+        };
+    }
+
+    /** Removes a transition's snapshot and clears the shared state if that snapshot is still the active one. */
+    private void releaseTransitionSnapshot(View snapshot) {
+        if (snapshot != null && snapshot.getParent() instanceof ViewGroup) {
+            ((ViewGroup) snapshot.getParent()).removeView(snapshot);
+        }
+        if (transitionSnapshot == snapshot) {
+            restoreTransitionRootBackground();
+            transitionSnapshot = null;
+            activeTransitionId = null;
+            activeZoomSourceFrame = null;
+        }
+        activeTransitionAnimator = null;
+        activeTransitionFinish = null;
+    }
+
+    /** Jumps a running transition to its end state and runs its cleanup, so the next one starts clean. */
+    private void completeActiveTransition() {
+        ValueAnimator animator = activeTransitionAnimator;
+        Runnable finish = activeTransitionFinish;
+        activeTransitionAnimator = null;
+        activeTransitionFinish = null;
+        if (animator != null) {
+            animator.removeAllListeners();
+            animator.removeAllUpdateListeners();
+            animator.cancel();
+        }
+        View webView = getBridge() == null ? null : getBridge().getWebView();
+        if (webView != null) {
+            webView.animate().cancel();
+        }
+        if (transitionSnapshot != null) {
+            transitionSnapshot.animate().cancel();
+        }
+        if (finish != null) {
+            finish.run();
+        }
     }
 
     @PluginMethod
@@ -697,15 +797,12 @@ public class NativeNavigationPlugin extends Plugin {
             startFrame = new RectF(webView.getLeft(), webView.getTop(), webView.getRight(), webView.getBottom());
         }
         JSObject event = transitionEvent(transitionId, "zoom", durationMs);
-        Runnable finish = () -> {
-            FrameLayout root = contentRoot();
-            if (root != null && transitionSnapshot != null) {
-                root.removeView(transitionSnapshot);
+        Runnable finish = oneShot(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                webView.setClipToOutline(false);
+                webView.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             }
-            restoreTransitionRootBackground();
-            transitionSnapshot = null;
-            activeTransitionId = null;
-            activeZoomSourceFrame = null;
+            releaseTransitionSnapshot(snapshot);
             webView.setTranslationX(0);
             webView.setTranslationY(0);
             webView.setScaleX(1f);
@@ -713,12 +810,14 @@ public class NativeNavigationPlugin extends Plugin {
             webView.setAlpha(1f);
             notifyListeners("transitionEnd", event);
             call.resolve(event);
-        };
+        });
 
         if (durationMs == 0) {
             finish.run();
             return;
         }
+        activeTransitionFinish = finish;
+        PathInterpolator emphasized = new PathInterpolator(0.2f, 0f, 0f, 1f);
 
         if (targetFrame != null && snapshot != null) {
             webView.setAlpha(0.01f);
@@ -728,7 +827,7 @@ public class NativeNavigationPlugin extends Plugin {
             snapshot.setPivotY(0f);
             float scaleX = targetFrame.width() / Math.max(startFrame.width(), 1f);
             float scaleY = targetFrame.height() / Math.max(startFrame.height(), 1f);
-            webView.animate().alpha(1f).setDuration(durationMs).start();
+            webView.animate().alpha(1f).setDuration(durationMs).setInterpolator(emphasized).start();
             snapshot
                 .animate()
                 .x(targetFrame.left)
@@ -737,6 +836,7 @@ public class NativeNavigationPlugin extends Plugin {
                 .scaleY(scaleY)
                 .alpha(0f)
                 .setDuration(durationMs)
+                .setInterpolator(emphasized)
                 .withEndAction(finish)
                 .start();
             return;
@@ -771,6 +871,7 @@ public class NativeNavigationPlugin extends Plugin {
                 .scaleY(fullHeight / Math.max(startFrame.height(), 1f))
                 .alpha(0f)
                 .setDuration(durationMs)
+                .setInterpolator(emphasized)
                 .start();
         }
 
@@ -782,13 +883,8 @@ public class NativeNavigationPlugin extends Plugin {
             .scaleY(1f)
             .alpha(1f)
             .setDuration(durationMs)
-            .withEndAction(() -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    webView.setClipToOutline(false);
-                    webView.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-                }
-                finish.run();
-            })
+            .setInterpolator(emphasized)
+            .withEndAction(finish)
             .start();
     }
 
@@ -1319,6 +1415,10 @@ public class NativeNavigationPlugin extends Plugin {
         int centerIndex = centerTabIndex();
         refreshTabLabelRowHeightPx(labelVisibilityMode, icons);
         applyTabbarBackground(centerIndex);
+        Map<String, String> previousBadges = renderedTabBadges;
+        Map<String, String> currentBadges = new HashMap<>();
+        int indicatorEnterIndex = tabIndicatorEnterIndex;
+        tabIndicatorEnterIndex = -1;
         for (int index = 0; index < tabItems.size(); index++) {
             final int itemIndex = index;
             NativeTabItem item = tabItems.get(index);
@@ -1327,9 +1427,17 @@ public class NativeNavigationPlugin extends Plugin {
             boolean showLabel = detachedTrailing
                 ? !icons && shouldShowTabLabel(labelVisibilityMode, selected)
                 : shouldShowTabLabel(labelVisibilityMode, selected);
-            FrameLayout button = makeTabButton(item, selected, showLabel, icons, itemIndex == centerIndex);
+            TabButton button = makeTabButton(item, selected, showLabel, icons, itemIndex == centerIndex);
             if (detachedTrailing) {
                 button.setTag("detachedTrailing");
+            }
+            applyTabAccessibility(button, itemIndex, selected);
+            currentBadges.put(item.id, item.badge);
+            if (previousBadges != null && button.badge != null && TabbarAccessibilitySupport.shouldAnimateBadgeIn(previousBadges.get(item.id), item.badge)) {
+                animateBadgeIn(button.badge);
+            }
+            if (itemIndex == indicatorEnterIndex && button.indicator != null) {
+                animateIndicatorIn(button.indicator);
             }
             button.setSelected(selected);
             button.setEnabled(item.enabled);
@@ -1341,11 +1449,80 @@ public class NativeNavigationPlugin extends Plugin {
                 setTabbarMinimized(false, true);
                 if (!tabbarStyle.isCurve() && !tabbarStyle.isSidebar() && !detachedTrailing) {
                     tabbar.slideIndicator(selectedTabIndex, itemIndex);
+                } else if (itemIndex != selectedTabIndex) {
+                    // No sliding capsule here: the Material 3 indicator grows out from the icon instead.
+                    tabIndicatorEnterIndex = itemIndex;
                 }
                 selectTab(itemIndex);
             });
             tabbar.addView(button, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        renderedTabBadges = currentBadges;
+    }
+
+    /** TalkBack reads each tab as a selectable item of the tab bar collection, e.g. "Selected, Inbox, 3". */
+    private void applyTabAccessibility(View button, int position, boolean selected) {
+        button.setAccessibilityDelegate(
+            new View.AccessibilityDelegate() {
+                @Override
+                public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.setClassName(Button.class.getName());
+                    info.setSelected(selected);
+                    info.setCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.obtain(0, 1, position, 1, false, selected));
+                }
+            }
+        );
+    }
+
+    private void animateIndicatorIn(View indicator) {
+        indicator.setScaleX(0.6f);
+        indicator.setAlpha(0f);
+        indicator
+            .animate()
+            .scaleX(1f)
+            .alpha(1f)
+            .setDuration(220)
+            // Material 3 emphasized decelerate.
+            .setInterpolator(new PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+            .start();
+    }
+
+    private void animateBadgeIn(View badge) {
+        badge.setScaleX(0.85f);
+        badge.setScaleY(0.85f);
+        badge.setAlpha(0f);
+        badge.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(250).setInterpolator(new OvershootInterpolator(1.5f)).start();
+    }
+
+    /** Bounded ripple in the shape of the selection capsule, as on a Material 3 navigation bar. */
+    private Drawable tabRippleBackground(boolean center) {
+        if (center) {
+            Drawable borderless = selectableItemBackground();
+            if (tabbarRippleColor != null && borderless instanceof RippleDrawable) {
+                RippleDrawable ripple = (RippleDrawable) borderless.mutate();
+                ripple.setColor(ColorStateList.valueOf(tabbarRippleColor));
+                return ripple;
+            }
+            return borderless;
+        }
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        // GradientDrawable clamps the radius to half the height, which gives a capsule.
+        mask.setCornerRadius(dp(1000));
+        int color = tabbarRippleColor != null ? tabbarRippleColor : themeRippleColor();
+        return new RippleDrawable(ColorStateList.valueOf(color), null, new InsetDrawable(mask, dp(FLOATING_INDICATOR_INSET_DP)));
+    }
+
+    private int themeRippleColor() {
+        TypedValue value = new TypedValue();
+        if (getContext().getTheme().resolveAttribute(android.R.attr.colorControlHighlight, value, true)) {
+            if (value.resourceId != 0) {
+                return getContext().getColorStateList(value.resourceId).getDefaultColor();
+            }
+            return value.data;
+        }
+        return withAlpha(tintColor, 31);
     }
 
     private void selectTab(int index) {
@@ -1492,11 +1669,11 @@ public class NativeNavigationPlugin extends Plugin {
         return true;
     }
 
-    private FrameLayout makeTabButton(NativeTabItem item, boolean selected, boolean showLabel, boolean icons, boolean center) {
+    private TabButton makeTabButton(NativeTabItem item, boolean selected, boolean showLabel, boolean icons, boolean center) {
         TabButton button = new TabButton(getContext());
         button.setClipChildren(false);
         button.setClipToPadding(false);
-        button.setForeground(selectableItemBackground());
+        button.setForeground(tabRippleBackground(center));
         if (center) {
             GradientDrawable centerBackground = new GradientDrawable();
             centerBackground.setShape(GradientDrawable.OVAL);
@@ -1583,18 +1760,21 @@ public class NativeNavigationPlugin extends Plugin {
             }
         }
 
-        if (item.badge != null && !item.badge.isEmpty() && !"0".equals(item.badge)) {
+        if (TabbarAccessibilitySupport.isBadgeVisible(item.badge)) {
             TextView badge = new TextView(getContext());
             badge.setText(item.badge);
             badge.setTextColor(badgeTextColor);
             badge.setTextSize(11);
             badge.setTypeface(Typeface.DEFAULT_BOLD);
+            // Tabular digits keep the badge width steady while a count changes.
+            badge.setFontFeatureSettings("tnum");
             badge.setGravity(Gravity.CENTER);
+            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             GradientDrawable badgeBackground = new GradientDrawable();
             badgeBackground.setColor(badgeBackgroundColor);
             badgeBackground.setCornerRadius(dp(9));
             badge.setBackground(badgeBackground);
-            int badgeWidth = Math.max(dp(18), item.badge.length() * dp(7) + dp(10));
+            int badgeWidth = Math.max(dp(18), Math.round(badge.getPaint().measureText(item.badge)) + dp(10));
             FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(
                 badgeWidth,
                 dp(18),
@@ -1603,9 +1783,10 @@ public class NativeNavigationPlugin extends Plugin {
             badgeParams.topMargin = center ? 0 : dp(4);
             badge.setTranslationX(center ? dp(18) : dp(16));
             button.addView(badge, badgeParams);
+            button.badge = badge;
         }
 
-        button.setContentDescription(item.title);
+        button.setContentDescription(TabbarAccessibilitySupport.contentDescription(item.title, item.id, item.badge));
         applyTabButtonMinimize(button);
         return button;
     }
@@ -1640,6 +1821,7 @@ public class NativeNavigationPlugin extends Plugin {
         TextView label;
         View labelClip;
         View indicator;
+        View badge;
 
         TabButton(Context context) {
             super(context);
@@ -1997,6 +2179,15 @@ public class NativeNavigationPlugin extends Plugin {
             super(context);
             setWillNotDraw(false);
             touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            // One row of single-selection items, so TalkBack can say "2 of 4".
+            info.setCollectionInfo(
+                AccessibilityNodeInfo.CollectionInfo.obtain(1, getChildCount(), false, AccessibilityNodeInfo.CollectionInfo.SELECTION_MODE_SINGLE)
+            );
         }
 
         void applyLayoutDirection(String layoutDirection) {
@@ -3219,6 +3410,7 @@ public class NativeNavigationPlugin extends Plugin {
             tabbarBackdrop.animate().cancel();
         }
 
+        PathInterpolator standard = new PathInterpolator(0.2f, 0f, 0f, 1f);
         if (!visible) {
             tabbarChromeHideAnimating = true;
             tabbarContainer
@@ -3226,6 +3418,7 @@ public class NativeNavigationPlugin extends Plugin {
                 .translationY(slideDistance)
                 .alpha(0f)
                 .setDuration(TabbarChromeSupport.TABBAR_VISIBILITY_ANIMATION_MS)
+                .setInterpolator(standard)
                 .withEndAction(() -> {
                     tabbarChromeHideAnimating = false;
                     if (tabbar != null) {
@@ -3238,18 +3431,24 @@ public class NativeNavigationPlugin extends Plugin {
                 })
                 .start();
             if (tabbarBackdrop != null) {
-                tabbarBackdrop.animate().alpha(0f).setDuration(TabbarChromeSupport.TABBAR_VISIBILITY_ANIMATION_MS).start();
+                tabbarBackdrop.animate().alpha(0f).setDuration(TabbarChromeSupport.TABBAR_VISIBILITY_ANIMATION_MS).setInterpolator(standard).start();
             }
             return;
         }
 
+        // A reveal during a hide continues from where the bar is instead of jumping back off-screen.
+        boolean wasGone = tabbarContainer.getVisibility() != View.VISIBLE;
         tabbarChromeHideAnimating = false;
         tabbarContainer.setVisibility(View.VISIBLE);
-        tabbarContainer.setAlpha(0f);
-        tabbarContainer.setTranslationY(slideDistance);
+        if (wasGone) {
+            tabbarContainer.setAlpha(0f);
+            tabbarContainer.setTranslationY(slideDistance);
+        }
         if (tabbarBackdrop != null) {
+            if (tabbarBackdrop.getVisibility() != View.VISIBLE) {
+                tabbarBackdrop.setAlpha(0f);
+            }
             tabbarBackdrop.setVisibility(View.VISIBLE);
-            tabbarBackdrop.setAlpha(0f);
         }
         if (tabbar != null) {
             tabbar.setVisibility(View.VISIBLE);
@@ -3259,9 +3458,10 @@ public class NativeNavigationPlugin extends Plugin {
             .translationY(0f)
             .alpha(1f)
             .setDuration(TabbarChromeSupport.TABBAR_VISIBILITY_ANIMATION_MS)
+            .setInterpolator(standard)
             .start();
         if (tabbarBackdrop != null) {
-            tabbarBackdrop.animate().alpha(1f).setDuration(TabbarChromeSupport.TABBAR_VISIBILITY_ANIMATION_MS).start();
+            tabbarBackdrop.animate().alpha(1f).setDuration(TabbarChromeSupport.TABBAR_VISIBILITY_ANIMATION_MS).setInterpolator(standard).start();
         }
     }
 
@@ -3534,6 +3734,7 @@ public class NativeNavigationPlugin extends Plugin {
                 .translationY(navbarScrollCollapsed ? -hideDistance : 0f)
                 .alpha(navbarScrollCollapsed ? 0f : 1f)
                 .setDuration(220)
+                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f))
                 .start();
         } else {
             navbarContainer.setTranslationY(navbarScrollCollapsed ? -hideDistance : 0f);
@@ -3590,10 +3791,6 @@ public class NativeNavigationPlugin extends Plugin {
         event.put("direction", direction);
         event.put("duration", duration);
         return event;
-    }
-
-    private boolean isStationaryTransition(String direction) {
-        return "tab".equals(direction) || "root".equals(direction) || "none".equals(direction);
     }
 
     private void prepareTransitionRootBackground(FrameLayout root, int surfaceColor) {

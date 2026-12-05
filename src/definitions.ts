@@ -1000,6 +1000,8 @@ export interface NativeNavigationTabbarOptions {
 
   /**
    * Tab press ripple color on Android. `colors.ripple` is also supported.
+   * The ripple is bounded to the tab's selection capsule; without a color it
+   * uses the theme's `colorControlHighlight`.
    */
   rippleColor?: string;
 
@@ -1066,13 +1068,23 @@ export interface NativeNavigationTabbarOptions {
   dragToSelect?: boolean;
 
   /**
+   * Play a light selection haptic on iOS when the user switches to another
+   * tab (`UISelectionFeedbackGenerator`). Re-tapping the selected tab and
+   * programmatic `selectedId` changes stay silent. Android keeps its ripple
+   * and indicator feedback. Defaults to `true`.
+   *
+   * @since 9.1.0
+   */
+  haptics?: boolean;
+
+  /**
    * Animate native tabbar changes. With `hidden: true` on iOS 26+ system
    * Liquid Glass (any shape except `curve`, and while `minimizeBehavior` is
    * not `onScrollDown`), the plugin calls
    * `UITabBarController.setTabBarHidden(_:animated:)` and leaves the tab
    * controller and hosted WebView in place. UIKit fades the bar.
    * `systemTabbarHeight` stays reported for that soft hide. Other iOS bars
-   * fade over 200ms and stay mounted. Android slides and fades over 200ms,
+   * fade in over 200ms (out over 160ms) and stay mounted. Android slides and fades over 200ms,
    * then removes the bar from layout. Showing the bar with `animated: true`
    * reverses that. Omit `animated` to hide immediately; on the iOS system
    * bar that also tears the tab controller down.

@@ -138,6 +138,9 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     private var activeTransitionContainerBackgroundColor: UIColor?
     private var activeTransitionContainerWasOpaque = false
     private var activeTransitionContainerBackgroundCaptured = false
+    /// Running finish animation; a new transition completes it before taking its own snapshot.
+    private var activeTransitionAnimator: UIViewPropertyAnimator?
+    private let tabSelectionHaptics = NativeNavigationSelectionHaptics()
     private lazy var pullToRefresh = NativeNavigationPullToRefresh { [weak self] in
         self?.notifyListeners("pullToRefresh", data: [:])
     }
@@ -442,6 +445,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
             let labels = call.getBool("labels", true)
             let labelVisibilityMode = call.getString("labelVisibilityMode") ?? (labels ? "labeled" : "unlabeled")
             let icons = call.getBool("icons", true)
+            self.tabSelectionHaptics.isEnabled = call.getBool("haptics", true)
 
             if self.usesSystemTabBar {
                 self.floatingTabBar?.isHidden = true
@@ -515,6 +519,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
                     )
                     tabBar.minimized = self.tabbarMinimizeActive
                     tabBar.systemLook = self.usesSystemLookCapsule
+                    tabBar.selectionHaptics = self.tabSelectionHaptics
                     if self.tabbarMinimizeOnScroll {
                         self.installNavbarScrollBridge()
                     }
@@ -542,6 +547,8 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
                 call.reject("WebView unavailable")
                 return
             }
+            // Land a running transition first so its snapshot, transform and promise are settled.
+            self.completeActiveTransitionAnimation()
 
             let transitionId = call.getString("id") ?? "transition-\(Int(Date().timeIntervalSince1970 * 1_000))"
             let direction = call.getString("direction") ?? "forward"
@@ -584,6 +591,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
             }
             // A new route starts at the top; a stale offset would block the gesture.
             self.pullToRefresh.resetWebScroll()
+            self.completeActiveTransitionAnimation()
 
             let transitionId = call.getString("id") ?? self.activeTransitionId ?? "transition-\(Int(Date().timeIntervalSince1970 * 1_000))"
             let direction = call.getString("direction") ?? self.activeTransitionDirection
@@ -616,37 +624,67 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func finishStandardTransition(_ transition: NativeNavigationTransitionContext) {
-        let width = transition.webView.bounds.width
-        let transforms = standardTransitionTransforms(direction: transition.direction, width: width)
-        let usesStationaryCrossfade = nativeNavigationUsesStationaryTransitionCrossfade(direction: transition.direction)
-        transition.webView.transform = transforms.start
-        transition.webView.alpha = usesStationaryCrossfade ? 1 : 0.01
+        let webView = transition.webView
+        let plan = nativeNavigationSlideTransitionPlan(
+            direction: transition.direction,
+            width: webView.bounds.width,
+            rightToLeft: UIView.userInterfaceLayoutDirection(for: webView.semanticContentAttribute) == .rightToLeft,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled
+        )
+        let start = CGAffineTransform(translationX: plan.incomingStartX, y: 0)
+        var decorations: [UIView] = []
+        var backing: UIView?
+        var dim: UIView?
 
-        UIView.animate(
-            withDuration: max(transition.duration, 0),
-            delay: 0,
-            options: [.curveEaseOut, .allowUserInteraction],
+        if let snapshot = transition.snapshot, let container = webView.superview, !plan.crossfade {
+            let dimView = UIView()
+            dimView.backgroundColor = .black
+            dimView.alpha = plan.dimFrom
+            dimView.isUserInteractionEnabled = false
+            if plan.incomingOnTop {
+                // Push: the new page slides over the old one. An opaque surface under it keeps a
+                // transparent page from showing the snapshot through, and the old page dims.
+                container.insertSubview(snapshot, belowSubview: webView)
+                let surface = UIView(frame: webView.frame)
+                surface.backgroundColor = snapshot.backgroundColor ?? nativeNavigationFallbackBackground(for: webView)
+                surface.isUserInteractionEnabled = false
+                container.insertSubview(surface, belowSubview: webView)
+                decorations.append(surface)
+                backing = surface
+                dimView.frame = snapshot.bounds
+                dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                snapshot.addSubview(dimView)
+            } else {
+                // Pop: the old page slides off and uncovers the dimmed page underneath.
+                dimView.frame = container.bounds
+                dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                container.insertSubview(dimView, belowSubview: snapshot)
+                decorations.append(dimView)
+            }
+            dim = dimView
+        }
+
+        webView.transform = start
+        backing?.transform = start
+        // The page is opaque from the first frame: the snapshot covers or uncovers it, no fade.
+        webView.alpha = 1
+
+        runTransitionAnimation(
+            duration: transition.duration,
             animations: {
-                transition.webView.transform = .identity
-                transition.webView.alpha = 1
-                transition.snapshot?.transform = transforms.snapshotEnd
-                transition.snapshot?.alpha = usesStationaryCrossfade ? 0 : 0.75
+                webView.transform = .identity
+                backing?.transform = .identity
+                transition.snapshot?.transform = CGAffineTransform(translationX: plan.snapshotEndX, y: 0)
+                if plan.crossfade {
+                    transition.snapshot?.alpha = 0
+                }
+                dim?.alpha = plan.dimTo
             },
-            completion: { _ in
+            completion: {
+                decorations.forEach { $0.removeFromSuperview() }
                 self.finishTransitionCleanup(transition)
             }
         )
-    }
-
-    private func standardTransitionTransforms(direction: String, width: CGFloat) -> (start: CGAffineTransform, snapshotEnd: CGAffineTransform) {
-        switch direction {
-        case "back":
-            return (CGAffineTransform(translationX: -width * 0.3, y: 0), CGAffineTransform(translationX: width, y: 0))
-        case "tab", "root", "none":
-            return (.identity, .identity)
-        default:
-            return (CGAffineTransform(translationX: width, y: 0), CGAffineTransform(translationX: -width * 0.3, y: 0))
-        }
     }
 
     private func finishZoomTransition(_ zoom: NativeNavigationZoomTransitionContext) {
@@ -659,6 +697,18 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
 
         guard transition.duration > 0 else {
             finish()
+            return
+        }
+
+        if UIAccessibility.isReduceMotionEnabled {
+            // Reduce Motion replaces the zoom with a crossfade, like the system zoom transition.
+            transition.webView.transform = .identity
+            transition.webView.alpha = 1
+            runTransitionAnimation(
+                duration: transition.duration,
+                animations: { transition.snapshot?.alpha = 0 },
+                completion: finish
+            )
             return
         }
 
@@ -683,16 +733,14 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         transition.snapshot?.layer.cornerRadius = zoom.cornerRadius
         transition.snapshot?.clipsToBounds = zoom.cornerRadius > 0
 
-        UIView.animate(
-            withDuration: transition.duration,
-            delay: 0,
-            options: [.curveEaseInOut, .allowUserInteraction],
+        runTransitionAnimation(
+            duration: transition.duration,
             animations: {
                 transition.webView.alpha = 1
                 transition.snapshot?.frame = targetFrame
                 transition.snapshot?.alpha = 0
             },
-            completion: { _ in completion() }
+            completion: completion
         )
     }
 
@@ -713,18 +761,53 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         transition.webView.clipsToBounds = zoom.cornerRadius > 0
         transition.snapshot?.frame = startFrame
 
-        UIView.animate(
-            withDuration: transition.duration,
-            delay: 0,
-            options: [.curveEaseInOut, .allowUserInteraction],
+        runTransitionAnimation(
+            duration: transition.duration,
             animations: {
                 transition.webView.transform = .identity
                 transition.webView.layer.cornerRadius = 0
                 transition.snapshot?.frame = fullFrame
                 transition.snapshot?.alpha = 0
             },
-            completion: { _ in completion() }
+            completion: completion
         )
+    }
+
+    /// Runs a transition on an interruptible spring. A zero duration applies the end state at once.
+    private func runTransitionAnimation(
+        duration: TimeInterval,
+        animations: @escaping () -> Void,
+        completion: @escaping () -> Void
+    ) {
+        guard duration > 0 else {
+            animations()
+            completion()
+            return
+        }
+        let animator = nativeNavigationTransitionAnimator(duration: duration)
+        animator.isUserInteractionEnabled = true
+        animator.addAnimations(animations)
+        animator.addCompletion { [weak self, weak animator] _ in
+            if let self, let animator, self.activeTransitionAnimator === animator {
+                self.activeTransitionAnimator = nil
+            }
+            completion()
+        }
+        activeTransitionAnimator = animator
+        animator.startAnimation()
+    }
+
+    /// Jumps a running transition to its end state and runs its cleanup, so the next one starts clean.
+    private func completeActiveTransitionAnimation() {
+        guard let animator = activeTransitionAnimator else {
+            return
+        }
+        activeTransitionAnimator = nil
+        guard animator.state == .active else {
+            return
+        }
+        animator.stopAnimation(false)
+        animator.finishAnimation(at: .end)
     }
 
     private func finishTransitionCleanup(_ transition: NativeNavigationTransitionContext) {
@@ -733,10 +816,12 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         transition.webView.alpha = 1
         transition.webView.layer.cornerRadius = 0
         transition.webView.clipsToBounds = false
-        transitionSnapshot = nil
-        restoreTransitionContainerBackground()
-        activeTransitionId = nil
-        activeZoomSourceFrame = nil
+        if transitionSnapshot === transition.snapshot {
+            transitionSnapshot = nil
+            restoreTransitionContainerBackground()
+            activeTransitionId = nil
+            activeZoomSourceFrame = nil
+        }
         let event: [String: Any] = ["id": transition.id, "direction": transition.direction, "duration": transition.durationMs]
         notifyListeners("transitionEnd", data: event)
         transition.resolve(event)
@@ -1047,6 +1132,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         hostWebViewInSelectedSystemTab()
         refreshRailNavbarItems()
         if !tabSelectEmittedForReTap {
+            tabSelectionHaptics.selectionChanged()
             notifyTabSelect(index: index)
         }
         tabSelectEmittedForReTap = false
@@ -1103,6 +1189,9 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         if let tabs = tabBarController.tabs as [UITab]?,
            let visibleIndex = nativeNavigationVisibleIndexForTab(selectedTab, in: tabs),
            !tabSelectEmittedForReTap {
+            if previousTab !== selectedTab {
+                tabSelectionHaptics.selectionChanged()
+            }
             notifyTabSelectForVisibleIndex(visibleIndex)
         }
         tabSelectEmittedForReTap = false
@@ -1784,7 +1873,8 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         }
 
         if hidden {
-            UIView.animate(withDuration: 0.2, animations: {
+            // Exits are a little quicker than entrances.
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: {
                 targets.forEach { $0.alpha = 0 }
             }, completion: { finished in
                 guard finished, self.floatingTabBarWantsHidden else {
@@ -1796,10 +1886,14 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         }
 
         targets.forEach { view in
-            view.isHidden = false
-            view.alpha = 0
+            // Start from 0 only when the bar was fully hidden; a reveal during a hide continues from
+            // the current alpha instead of flashing out.
+            if view.isHidden {
+                view.alpha = 0
+                view.isHidden = false
+            }
         }
-        UIView.animate(withDuration: 0.2) {
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
             targets.forEach { $0.alpha = 1 }
         }
     }
@@ -2922,9 +3016,11 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         }
 
         let hideDistance = navbarHeight + navbarSearchHeight + navbarSegmentsHeight
+        // Reduce Motion fades the bar in place instead of sliding it.
+        let slideDistance = UIAccessibility.isReduceMotionEnabled ? 0 : hideDistance
         let updates = {
             if self.navbarScrollCollapsed {
-                container.transform = CGAffineTransform(translationX: 0, y: -hideDistance)
+                container.transform = CGAffineTransform(translationX: 0, y: -slideDistance)
                 container.alpha = 0
             } else {
                 container.transform = .identity
@@ -4129,6 +4225,7 @@ private final class NativeNavigationFloatingTabBar: UIView {
         }
     }
     var onSelect: ((Int, NativeNavigationFloatingTabItem) -> Void)?
+    var selectionHaptics: NativeNavigationSelectionHaptics?
     var layoutDirection: String?
 
     private var usesRtlLayout: Bool {
@@ -4145,6 +4242,10 @@ private final class NativeNavigationFloatingTabBar: UIView {
         backgroundShapeView.isUserInteractionEnabled = false
         backgroundShapeView.fillColor = backgroundFillColor
         addSubview(backgroundShapeView)
+        // VoiceOver reads each item as "Tab, 2 of 4", like UITabBar.
+        accessibilityTraits = .tabBar
+        // Long-press shows the item in the Large Content Viewer at accessibility text sizes.
+        addInteraction(UILargeContentViewerInteraction())
     }
 
     required init?(coder: NSCoder) {
@@ -4158,13 +4259,28 @@ private final class NativeNavigationFloatingTabBar: UIView {
         icons: Bool,
         style: NativeNavigationTabbarStyleConfig
     ) {
+        let previousBadges = Dictionary(self.items.map { ($0.id, $0.badge) }, uniquingKeysWith: { first, _ in first })
+        let hadItems = !self.items.isEmpty
         self.items = items
         self.labelVisibilityMode = labelVisibilityMode
         self.iconsVisible = icons
         self.tabbarStyle = style
         self.selectedIndex = items.indices.contains(selectedIndex) ? selectedIndex : 0
         backgroundShapeView.style = style
-        rebuildButtons()
+        // Reusing the buttons keeps a running press or selection animation when the app answers
+        // `tabSelect` with `setTabbar`.
+        if buttons.count == items.count {
+            updateButtons()
+        } else {
+            rebuildButtons()
+        }
+        if hadItems {
+            for (index, item) in items.enumerated() where buttons.indices.contains(index) {
+                if nativeNavigationTabBadgeShouldAnimateIn(previous: previousBadges[item.id] ?? nil, current: item.badge) {
+                    buttons[index].animateBadgeIn()
+                }
+            }
+        }
         setNeedsLayout()
     }
 
@@ -4327,6 +4443,7 @@ private final class NativeNavigationFloatingTabBar: UIView {
                 style: style(for: index)
             )
             button.addTarget(self, action: #selector(handleTap(_:)), for: .touchUpInside)
+            button.addTarget(self, action: #selector(handleTouchDown(_:)), for: .touchDown)
             button.labelsCollapsed = minimized
             addSubview(button)
             return button
@@ -4382,13 +4499,35 @@ private final class NativeNavigationFloatingTabBar: UIView {
         }
     }
 
+    @objc private func handleTouchDown(_ sender: NativeNavigationFloatingTabButton) {
+        guard items.indices.contains(sender.tag), sender.tag != selectedIndex else {
+            return
+        }
+        selectionHaptics?.prepare()
+    }
+
     @objc private func handleTap(_ sender: NativeNavigationFloatingTabButton) {
         let index = sender.tag
         guard items.indices.contains(index), items[index].enabled else {
             return
         }
+        let changed = index != selectedIndex
         selectedIndex = index
-        updateButtons()
+        if changed {
+            selectionHaptics?.selectionChanged()
+        }
+        // The selection pill and label fade over on the same spring as the bar.
+        UIView.animate(
+            withDuration: 0.3,
+            delay: 0,
+            usingSpringWithDamping: 1,
+            initialSpringVelocity: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction],
+            animations: {
+                self.updateButtons()
+                self.buttons.forEach { $0.layoutIfNeeded() }
+            }
+        )
         onSelect?(index, items[index])
     }
 }
@@ -4420,6 +4559,8 @@ private final class NativeNavigationTabbarBackgroundView: UIView {
 }
 
 private final class NativeNavigationFloatingTabButton: UIControl {
+    /// Holds every subview so the press scale never fights the frames set by layout.
+    private let contentView = UIView()
     private let selectedView = UIView()
     private let imageView = UIImageView()
     private let titleLabel = UILabel()
@@ -4439,32 +4580,58 @@ private final class NativeNavigationFloatingTabButton: UIControl {
         }
     }
 
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else {
+                return
+            }
+            let pressed = isHighlighted
+            // Quick press-in, softer spring back on release. Both start from the current scale.
+            UIView.animate(
+                withDuration: pressed ? 0.12 : 0.3,
+                delay: 0,
+                usingSpringWithDamping: 1,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: {
+                    self.contentView.transform = pressed ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+                }
+            )
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isAccessibilityElement = true
+        showsLargeContentViewer = true
+        scalesLargeContentImage = true
+
+        contentView.isUserInteractionEnabled = false
+        addSubview(contentView)
 
         selectedView.isUserInteractionEnabled = false
         selectedView.alpha = 0
-        addSubview(selectedView)
+        contentView.addSubview(selectedView)
 
         imageView.contentMode = .scaleAspectFit
         imageView.isUserInteractionEnabled = false
-        addSubview(imageView)
+        contentView.addSubview(imageView)
 
         titleLabel.textAlignment = .center
         titleLabel.font = .systemFont(ofSize: 11, weight: .semibold)
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.minimumScaleFactor = 0.78
         titleLabel.isUserInteractionEnabled = false
-        addSubview(titleLabel)
+        contentView.addSubview(titleLabel)
 
         badgeLabel.textAlignment = .center
-        badgeLabel.font = .systemFont(ofSize: 11, weight: .bold)
+        // Tabular digits keep the badge width steady while a count changes.
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
         badgeLabel.textColor = .white
         badgeLabel.backgroundColor = .systemRed
         badgeLabel.layer.masksToBounds = true
         badgeLabel.isUserInteractionEnabled = false
-        addSubview(badgeLabel)
+        contentView.addSubview(badgeLabel)
     }
 
     required init?(coder: NSCoder) {
@@ -4513,17 +4680,50 @@ private final class NativeNavigationFloatingTabButton: UIControl {
             : .systemFont(ofSize: style.isCenter ? 12 : 11, weight: style.selected ? .bold : .semibold)
         titleLabel.isHidden = !hasLabel
 
+        let badgeValue = nativeNavigationTabBadgeAccessibilityValue(item.badge)
         badgeLabel.text = item.badge
         badgeLabel.textColor = style.badgeTextColor
         badgeLabel.backgroundColor = style.badgeBackgroundColor
-        badgeLabel.isHidden = item.badge == nil || item.badge == "0"
+        badgeLabel.isHidden = badgeValue == nil
         accessibilityLabel = item.accessibilityTitle
-        accessibilityTraits = style.selected ? [.button, .selected] : .button
+        accessibilityValue = badgeValue
+        var traits: UIAccessibilityTraits = style.selected ? [.button, .selected] : .button
+        if !item.enabled {
+            traits.insert(.notEnabled)
+        }
+        accessibilityTraits = traits
+        largeContentTitle = item.accessibilityTitle
+        largeContentImage = image
         setNeedsLayout()
+    }
+
+    /// Pops a newly shown badge in from slightly smaller. Reduce Motion keeps only the fade.
+    func animateBadgeIn() {
+        guard !badgeLabel.isHidden else {
+            return
+        }
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        badgeLabel.alpha = 0
+        badgeLabel.transform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.85, y: 0.85)
+        UIView.animate(
+            withDuration: reduceMotion ? 0.2 : 0.35,
+            delay: 0,
+            usingSpringWithDamping: reduceMotion ? 1 : 0.7,
+            initialSpringVelocity: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction],
+            animations: {
+                self.badgeLabel.alpha = 1
+                self.badgeLabel.transform = .identity
+            }
+        )
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        contentView.bounds = CGRect(origin: .zero, size: bounds.size)
+        contentView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let bounds = contentView.bounds
+
         if isCenterButton {
             selectedView.frame = bounds
         } else if systemLook {
@@ -4565,14 +4765,16 @@ private final class NativeNavigationFloatingTabButton: UIControl {
         }
 
         let badgeHeight: CGFloat = 18
-        let badgeWidth = max(badgeHeight, CGFloat((badgeText ?? "").count * 7 + 11))
+        let badgeTextWidth = ceil(badgeLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: badgeHeight)).width)
+        let badgeWidth = max(badgeHeight, badgeTextWidth + 10)
         let anchor = hasIcon ? imageView.frame : CGRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
-        badgeLabel.frame = CGRect(
+        // bounds + center, not frame: the badge can be mid pop-in (scaled) during layout.
+        nativeNavigationSetViewFrame(badgeLabel, frame: CGRect(
             x: min(bounds.width - badgeWidth - 8, anchor.midX + 7),
             y: max(6, anchor.minY - 6),
             width: badgeWidth,
             height: badgeHeight
-        )
+        ))
         badgeLabel.layer.cornerRadius = badgeHeight / 2
     }
 }
