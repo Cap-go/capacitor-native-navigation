@@ -3925,7 +3925,8 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         let layoutNavbarHeight = navbarScrollCollapsed ? 0 : navbarHeight
         let active = isEnabled && wantsBlur && navbarVisible && layoutNavbarHeight > 0
         // Follow the visible bar: a folded large title is shorter than the inset it keeps.
-        let folded = navbarLarge && navbarLargeCollapsed ? self.navbarHeight - 44 : 0
+        // In rail mode the inset already follows the system bar's live bottom edge.
+        let folded = navbarLarge && navbarLargeCollapsed && !navbarUsesSystemRail ? self.navbarHeight - 44 : 0
         let height = active ? Int((layoutNavbarHeight - folded).rounded()) + 48 : 0
         scrollLayoutHarnessLastNavbarBlurHeight = CGFloat(height)
         bridge?.webView?.evaluateJavaScript(edgeBlurScript(top: true, height: height))
