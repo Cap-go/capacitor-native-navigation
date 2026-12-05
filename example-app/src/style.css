@@ -3,7 +3,8 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   touch-action: manipulation;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  /* .app-shell pads for the safe area and the native chrome. Padding here too
+     doubled the inset beside the Duo cover camera and the vertical tab rail. */
 }
 
 body {
@@ -58,12 +59,12 @@ body {
   height: 100dvh;
   overflow: auto;
   padding:
-    calc(var(--cap-native-navigation-top) + 30px)
+    max(calc(var(--cap-native-navigation-top) + 30px), calc(env(safe-area-inset-top) + 18px))
     max(18px, env(safe-area-inset-right), var(--cap-native-navigation-right))
     max(22px, env(safe-area-inset-bottom))
     max(18px, env(safe-area-inset-left), var(--cap-native-navigation-left));
   scroll-padding:
-    calc(var(--cap-native-navigation-top) + 30px)
+    max(calc(var(--cap-native-navigation-top) + 30px), calc(env(safe-area-inset-top) + 18px))
     max(18px, env(safe-area-inset-right), var(--cap-native-navigation-right))
     calc(var(--cap-native-navigation-bottom) + 24px)
     max(18px, env(safe-area-inset-left), var(--cap-native-navigation-left));
@@ -207,6 +208,26 @@ html.screenshot-floating-tabbar .venue-card-bar {
   display: grid;
   gap: 12px;
   margin-bottom: 16px;
+}
+
+/* Keep the home presets and actions on the same column as the library header. */
+.page[data-route="home"] .layout-presets,
+.page[data-route="home"] .demo-actions {
+  max-width: 680px;
+  margin-inline: auto;
+}
+
+/* Wide screens (unfolded foldables, tablets): presets side by side. */
+@media (min-width: 760px) {
+  .page[data-route="home"] .library-header,
+  .page[data-route="home"] .layout-presets,
+  .page[data-route="home"] .demo-actions {
+    max-width: 960px;
+  }
+
+  .page[data-route="home"] .layout-presets {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
 }
 
 .tile.is-selected {
