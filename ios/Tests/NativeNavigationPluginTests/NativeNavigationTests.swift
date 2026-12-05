@@ -475,6 +475,26 @@ class NativeNavigationTests: XCTestCase {
         )
     }
 
+    func testRailNavbarBottomClearsAHorizontalTopBar() {
+        // Duo cover screen: the system bar stays horizontal at the top.
+        XCTAssertEqual(
+            nativeNavigationRailNavbarBottom(barFrame: CGRect(x: 0, y: 24, width: 466, height: 58), containerHeight: 678),
+            82
+        )
+        // The title moved into the rail: the bar is taller than wide.
+        XCTAssertEqual(
+            nativeNavigationRailNavbarBottom(barFrame: CGRect(x: 0, y: 0, width: 80, height: 669), containerHeight: 669),
+            0
+        )
+        XCTAssertEqual(nativeNavigationRailNavbarBottom(barFrame: nil, containerHeight: 669), 0)
+        XCTAssertEqual(nativeNavigationRailNavbarBottom(barFrame: .zero, containerHeight: 669), 0)
+        // A bar in the lower half is not a top bar.
+        XCTAssertEqual(
+            nativeNavigationRailNavbarBottom(barFrame: CGRect(x: 0, y: 500, width: 466, height: 58), containerHeight: 678),
+            0
+        )
+    }
+
     func testResolvedTabbarPlacementKeepsCurveOnTheBottom() {
         XCTAssertEqual(nativeNavigationResolvedTabbarPlacement(raw: "sidebar", shapeIsCurve: true), "bottom")
         XCTAssertEqual(nativeNavigationResolvedTabbarPlacement(raw: "SIDEBAR", shapeIsCurve: false), "sidebar")

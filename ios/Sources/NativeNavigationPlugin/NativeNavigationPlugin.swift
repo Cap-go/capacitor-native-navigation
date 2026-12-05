@@ -2848,6 +2848,26 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         update(appearance.compactInlineLayoutAppearance)
     }
 
+    /// Bottom of the selected tab's system navigation bar, in `rootView` coordinates.
+    /// Only meaningful while the navbar title lives in that bar (Duo rail mode).
+    private func railNavbarBottom(in rootView: UIView) -> CGFloat {
+        guard navbarUsesSystemRail,
+              let navigation = tabBarController?.selectedViewController as? UINavigationController,
+              !navigation.isNavigationBarHidden else {
+            return 0
+        }
+        // The bar may have just been unhidden for the rail and not laid out yet.
+        navigation.view.layoutIfNeeded()
+        let bar = navigation.navigationBar
+        guard !bar.isHidden, bar.window != nil, bar.window === rootView.window else {
+            return 0
+        }
+        return nativeNavigationRailNavbarBottom(
+            barFrame: bar.convert(bar.bounds, to: rootView),
+            containerHeight: rootView.bounds.height
+        )
+    }
+
     // iPhone Duo's closed display moves the status bar to a side rail, so the top inset is zero
     // and the bar buttons would touch the rounded top edge. Keep a small gap there.
     private func navbarTopInset(_ safeInsets: UIEdgeInsets) -> CGFloat {
@@ -3076,10 +3096,11 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
                 let accessoryHeight = searchHeight + segmentsHeight
                 if isEnabled && navbarVisible && accessoryHeight > 0 {
                     let barWidth = max(0, width - safeInsets.left - safeInsets.right)
+                    let accessoryTop = max(safeInsets.top, railNavbarBottom(in: rootView))
                     container.isHidden = false
                     nativeNavigationSetViewFrame(
                         container,
-                        frame: CGRect(x: safeInsets.left, y: safeInsets.top, width: barWidth, height: accessoryHeight)
+                        frame: CGRect(x: safeInsets.left, y: accessoryTop, width: barWidth, height: accessoryHeight)
                     )
                     navSearchBar?.frame = CGRect(x: 0, y: 0, width: barWidth, height: searchHeight)
                     navSearchBar?.isHidden = searchHeight == 0
@@ -3778,9 +3799,12 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         let rootView = pluginRootView
         let safeInsets = rootView?.safeAreaInsets ?? .zero
         let rootWidth = rootView?.bounds.width ?? 0
-        // In the rail the title is not a top bar. Search and segment rows still
-        // occupy the top of the WebView.
-        let topInset = navbarUsesSystemRail ? 0 : navbarTopInset(safeInsets)
+        // In the rail the title moves to the system navigation bar. Search and segment
+        // rows sit under that bar, or at the top of the WebView when the title went
+        // into the rail itself.
+        let topInset = navbarUsesSystemRail
+            ? max(safeInsets.top, rootView.map { railNavbarBottom(in: $0) } ?? 0)
+            : navbarTopInset(safeInsets)
         let barHeight: CGFloat = navbarUsesSystemRail
             ? navbarSearchHeight + navbarSegmentsHeight
             : (navbarScrollCollapsed ? 0 : navbarHeight + navbarSearchHeight + navbarSegmentsHeight)
@@ -3901,7 +3925,8 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         let layoutNavbarHeight = navbarScrollCollapsed ? 0 : navbarHeight
         let active = isEnabled && wantsBlur && navbarVisible && layoutNavbarHeight > 0
         // Follow the visible bar: a folded large title is shorter than the inset it keeps.
-        let folded = navbarLarge && navbarLargeCollapsed ? self.navbarHeight - 44 : 0
+        // In rail mode the inset already follows the system bar's live bottom edge.
+        let folded = navbarLarge && navbarLargeCollapsed && !navbarUsesSystemRail ? self.navbarHeight - 44 : 0
         let height = active ? Int((layoutNavbarHeight - folded).rounded()) + 48 : 0
         scrollLayoutHarnessLastNavbarBlurHeight = CGFloat(height)
         bridge?.webView?.evaluateJavaScript(edgeBlurScript(top: true, height: height))
