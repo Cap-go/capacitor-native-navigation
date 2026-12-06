@@ -125,7 +125,7 @@ NativeNavigation.addListener('pullToRefresh', async () => {
 
 ## Features
 
-- **Foldable ready**: built and tested for iPhone Duo. The navbar and tab bar move into the vertical rail when folded, follow the open screen, and expose the fold position as CSS variables so your layout can split around it.
+- **Foldable ready**: built and tested for iPhone Duo. On the folded cover screen the system tab bar becomes a vertical rail and navbar icon buttons can join it, while a text title stays horizontal. The fold position is exposed as CSS variables so your layout can split around it. See the iPhone Duo notes below.
 - Drive native top navigation and bottom tabs from JavaScript state.
 - Show a native search field under the navbar with `setNavbar({ search })`. It collapses with a large title and reports `navbarSearch`.
 - Align a floating tab bar to the start, center, or end, and place the same tabs in a trailing sidebar rail.
