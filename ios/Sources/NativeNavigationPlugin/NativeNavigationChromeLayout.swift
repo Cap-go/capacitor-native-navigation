@@ -103,3 +103,17 @@ func nativeNavigationSidebarOriginX(
     let remaining = max(0, containerWidth - railWidth - margin)
     return layoutRtl ? margin : remaining
 }
+
+/// Bottom edge of the system navigation bar that carries the title while the tab bar
+/// is a vertical rail. On the iPhone Duo cover screen that bar stays horizontal at the
+/// top, so the search and segment rows must sit under it instead of at the safe-area
+/// top. A bar that moved into the rail (taller than wide) or sits low reserves nothing.
+func nativeNavigationRailNavbarBottom(barFrame: CGRect?, containerHeight: CGFloat) -> CGFloat {
+    guard let barFrame, barFrame.width > 0, barFrame.height > 0, barFrame.width > barFrame.height else {
+        return 0
+    }
+    guard containerHeight <= 0 || barFrame.minY < containerHeight / 2 else {
+        return 0
+    }
+    return max(0, barFrame.maxY)
+}
