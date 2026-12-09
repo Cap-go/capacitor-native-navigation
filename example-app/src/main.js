@@ -178,12 +178,16 @@ const tabbarSelects = [
 ];
 const configDemo = {
   enabled: true,
+  webChrome: true,
   contentInsetMode: 'css',
   animationDuration: '360',
   glass: 'liquidGlass',
   transitionDuration: '',
 };
-const configToggles = [['enabled', 'Native chrome enabled']];
+const configToggles = [
+  ['enabled', 'Native chrome enabled'],
+  ['webChrome', 'Web chrome DOM (web platform)'],
+];
 const configSelects = [
   ['contentInsetMode', 'Content inset mode', ['css', 'none']],
   ['animationDuration', 'Default animation duration (ms)', ['360', '150', '800']],
@@ -722,6 +726,7 @@ const showInsets = (insets) => {
 const applyConfigure = async () => {
   const result = await NativeNavigation.configure({
     enabled: configDemo.enabled,
+    webChrome: configDemo.webChrome,
     contentInsetMode: configDemo.contentInsetMode,
     animationDuration: Number(configDemo.animationDuration),
     colors: {
@@ -1245,45 +1250,6 @@ const settingsMarkup = () => {
   return `<div class="settings-screen">${groups.join('')}</div>`;
 };
 
-const visiblePreviewTabs = () => tabsForNative().filter((tab) => !tab.hidden);
-
-const renderWebTabbarPreview = () => {
-  if (!isWebPreview || route === 'detail' || tabbarHidden) {
-    return '';
-  }
-
-  const style = tabbarStyle();
-  const sidebar = style.placement === 'sidebar' && tabbarShape() !== 'curve';
-  const visibleTabs = visiblePreviewTabs();
-  const trailingCandidates = visibleTabs.filter((tab) => tab.role === 'search' || tab.role === 'prominent');
-  const trailingTab =
-    !sidebar && tabbarShape() === 'floating' ? (trailingCandidates[trailingCandidates.length - 1] ?? null) : null;
-  const capsuleTabs = trailingTab
-    ? visibleTabs.filter((tab) => !(tab.role === 'search' || tab.role === 'prominent'))
-    : visibleTabs;
-  const renderTab = (tab, { center = false, detached = false } = {}) => {
-    const selected = tab.id === activeTab;
-    const iconMarkup = iconsEnabled ? `<span class="web-tabbar-icon">${tab.icon.svg}</span>` : '';
-    const showDetachedLabel = detached && !iconsEnabled && labelsEnabled;
-    const labelMarkup =
-      (!detached && labelsEnabled) || showDetachedLabel ? `<span class="web-tabbar-label">${tab.title}</span>` : '';
-    return `
-      <button class="web-tabbar-item${selected ? ' is-selected' : ''}${center ? ' is-center' : ''}${detached ? ' is-detached' : ''}" data-web-tab="${tab.id}" aria-label="${tab.title}">
-        ${iconMarkup}
-        ${labelMarkup}
-      </button>
-    `;
-  };
-  const capsuleItems = capsuleTabs
-    .map((tab) => renderTab(tab, { center: tabbarShape() === 'curve' && tab.id === 'capture' }))
-    .join('');
-  const trailingMarkup = trailingTab ? renderTab(trailingTab, { detached: true }) : '';
-
-  const alignClass = !sidebar && tabbarShape() === 'floating' ? ` align-${style.alignment}` : '';
-  const shapeClass = sidebar ? 'sidebar' : tabbarShape();
-  return `<nav class="web-tabbar-preview ${shapeClass}${alignClass}${trailingTab ? ' has-trailing' : ''}" style="--web-tab-count: ${capsuleTabs.length}" aria-label="Tabbar preview"><div class="web-tabbar-capsule">${capsuleItems}</div>${trailingMarkup}</nav>`;
-};
-
 const applyPageSearchFilter = () => {
   const query = route === 'navbar' && navbarDemo.search ? navbarSearchText.trim().toLowerCase() : '';
   document.querySelectorAll('.scroll-header-list li').forEach((item) => {
@@ -1294,7 +1260,7 @@ const applyPageSearchFilter = () => {
 const render = () => {
   const page = pageFor(route);
   const body = route === 'settings' ? settingsMarkup() : page.body;
-  app.innerHTML = `<div class="page" data-route="${route}">${body}</div>${renderWebTabbarPreview()}`;
+  app.innerHTML = `<div class="page" data-route="${route}">${body}</div>`;
   syncControls();
   applyPageSearchFilter();
 };
@@ -1335,12 +1301,6 @@ app.addEventListener('click', async (event) => {
     await applyConfigure();
     await updateNavbar();
     await updateTabbar();
-    return;
-  }
-  const previewTab = target.dataset.webTab;
-  if (previewTab) {
-    activeTab = previewTab;
-    await navigate(previewTab, 'tab');
     return;
   }
   const pushRoute = target.dataset.push;
@@ -1570,7 +1530,7 @@ NativeNavigation.addListener('navbarSegmentSelect', async (event) => {
 });
 
 NativeNavigation.addListener('tabSelect', async (event) => {
-  if (event.id === activeTab && route !== 'detail') {
+  if (event.id === activeTab && route === event.id) {
     return;
   }
   activeTab = event.id;

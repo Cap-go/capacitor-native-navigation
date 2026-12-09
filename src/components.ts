@@ -37,6 +37,8 @@ export function defineNativeNavigationElements(): void {
   }
 
   class CapNativeNavigationProvider extends HTMLElement {
+    private hadWebChromeAttribute = false;
+
     static get observedAttributes(): string[] {
       return [
         'enabled',
@@ -46,6 +48,7 @@ export function defineNativeNavigationElements(): void {
         'colors',
         'glass',
         'vertical-bar-behavior',
+        'web-chrome',
       ];
     }
 
@@ -81,6 +84,23 @@ export function defineNativeNavigationElements(): void {
 
       if (duration) {
         options.animationDuration = Number(duration);
+      }
+
+      if (this.hasAttribute('web-chrome')) {
+        this.hadWebChromeAttribute = true;
+        const rawWebChrome = this.getAttribute('web-chrome');
+        if (rawWebChrome && rawWebChrome.trim().startsWith('{')) {
+          options.webChrome = parseJsonAttribute(
+            this,
+            'web-chrome',
+            undefined as NativeNavigationConfigureOptions['webChrome'],
+          );
+        } else {
+          options.webChrome = parseBoolean(rawWebChrome, true);
+        }
+      } else if (this.hadWebChromeAttribute) {
+        this.hadWebChromeAttribute = false;
+        options.webChrome = false;
       }
 
       const NativeNavigation = await getNativeNavigation();
