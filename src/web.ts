@@ -49,6 +49,8 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
   private tabbarMinimized = false;
   private scrollSamples = new Map<string, number>();
   private scrollListeners: { target: EventTarget; listener: () => void }[] = [];
+  private viewportListeners: { target: EventTarget; event: string; listener: () => void }[] = [];
+  private lastMeasuredSafeArea: { top: number; right: number; bottom: number; left: number } | null = null;
   private searchApplying = false;
   /** Last `search.text` from `setNavbar`. Null after the row is removed. */
   private lastSuppliedSearchText: string | null = null;
@@ -68,6 +70,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       },
     };
     this.configureScrollListeners();
+    this.configureViewportListeners();
     return this.applyInsets();
   }
 
@@ -89,6 +92,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       glass: nextGlass,
     };
     this.configureScrollListeners();
+    this.configureViewportListeners();
     return this.applyInsets();
   }
 
@@ -126,6 +130,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       this.tabbarMinimized = false;
     }
     this.configureScrollListeners();
+    this.configureViewportListeners();
     return this.applyInsets();
   }
 
@@ -466,6 +471,53 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     this.dispatchWindowEvent('navbarSegmentSelect', event);
   }
 
+  private configureViewportListeners(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+
+    for (const binding of this.viewportListeners) {
+      binding.target.removeEventListener(binding.event, binding.listener);
+    }
+    this.viewportListeners = [];
+
+    const active =
+      this.config.enabled !== false &&
+      ((this.isWebNavbarEnabled() && this.navbar.hidden !== true) ||
+        (this.isWebTabbarEnabled() && this.tabbar.hidden !== true));
+    if (!active) {
+      this.lastMeasuredSafeArea = null;
+      return;
+    }
+
+    const onViewportChange = () => {
+      const next = this.readSafeAreaInsets();
+      const prev = this.lastMeasuredSafeArea;
+      if (
+        prev &&
+        prev.top === next.top &&
+        prev.right === next.right &&
+        prev.bottom === next.bottom &&
+        prev.left === next.left
+      ) {
+        return;
+      }
+      this.applyInsets();
+    };
+
+    const bind = (target: EventTarget | null | undefined, event: string) => {
+      if (!target || typeof target.addEventListener !== 'function') {
+        return;
+      }
+      target.addEventListener(event, onViewportChange, { passive: true });
+      this.viewportListeners.push({ target, event, listener: onViewportChange });
+    };
+
+    bind(window, 'resize');
+    bind(window, 'orientationchange');
+    bind(window.visualViewport, 'resize');
+  }
+
   private configureScrollListeners(): void {
     if (typeof window === 'undefined') {
       return;
@@ -697,6 +749,9 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     const webNavbar = this.isWebNavbarEnabled();
     const webTabbar = this.isWebTabbarEnabled();
     const safeArea = webNavbar || webTabbar ? this.readSafeAreaInsets() : { top: 0, right: 0, bottom: 0, left: 0 };
+    if (webNavbar || webTabbar) {
+      this.lastMeasuredSafeArea = safeArea;
+    }
 
     const top = baseTop > 0 && webNavbar ? baseTop + safeArea.top : baseTop;
     const bottom = baseEdges.bottom > 0 && webTabbar ? baseEdges.bottom + safeArea.bottom : baseEdges.bottom;

@@ -99,7 +99,7 @@ const SAFE_COLOR_FN_RE = /^(rgba?|hsla?)\(\s*[0-9.%,\s/+-]+\)$/i;
 const SAFE_NAMED_COLOR_RE = /^[a-z]{3,24}$/i;
 const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const SAFE_IMG_DATA_RE = /^data:image\/(png|jpeg|jpg|webp|gif|avif);/i;
-const LOCAL_URL_REF_RE = /^url\(#([-_a-zA-Z0-9]+)\)$/;
+const LOCAL_URL_REF_RE = /^url\(#([-_a-zA-Z0-9]+)\)$/i;
 
 let svgInstanceCounter = 0;
 
@@ -206,7 +206,7 @@ function cloneSafeSvgNode(source: Element, idPrefix: string): Element | null {
       value = `${idPrefix}${value}`;
     } else if (
       (key === 'clip-path' || key === 'mask' || key === 'fill' || key === 'stroke') &&
-      value.includes('url(')
+      value.toLowerCase().includes('url(')
     ) {
       const refMatch = LOCAL_URL_REF_RE.exec(value);
       if (!refMatch) {

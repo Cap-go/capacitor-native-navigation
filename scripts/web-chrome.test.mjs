@@ -279,11 +279,26 @@ function installMockDom() {
   doc.documentElement.append(doc.head, doc.body);
 
   const windowEvents = [];
+  const windowListeners = new Map();
+  let mockSafeArea = { paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px' };
   const win = {
     scrollY: 0,
     innerHeight: 844,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      const list = windowListeners.get(type) ?? [];
+      list.push(fn);
+      windowListeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = windowListeners.get(type) ?? [];
+      windowListeners.set(
+        type,
+        list.filter((item) => item !== fn),
+      );
+    },
+    getComputedStyle() {
+      return { direction: doc.documentElement.getAttribute('dir') === 'rtl' ? 'rtl' : 'ltr', ...mockSafeArea };
+    },
     dispatchEvent(event) {
       windowEvents.push(event);
       return true;
@@ -309,13 +324,15 @@ function installMockDom() {
       }
       if (markup.includes('<linearGradient')) {
         const grad = new MockElement('linearGradient', doc);
-        grad.setAttribute('id', 'a');
+        const idMatch = /id="([^"]+)"/.exec(markup);
+        grad.setAttribute('id', idMatch ? idMatch[1] : 'a');
         root.append(grad);
       }
       if (markup.includes('<path')) {
         const path = new MockElement('path', doc);
         path.setAttribute('d', 'M3 3h18');
-        if (markup.includes('fill="url(#a)"')) path.setAttribute('fill', 'url(#a)');
+        const fillMatch = /fill="([^"]+)"/.exec(markup);
+        if (fillMatch) path.setAttribute('fill', fillMatch[1]);
         path.setAttribute('onclick', 'evil()');
         root.append(path);
       }
@@ -344,6 +361,15 @@ function installMockDom() {
   return {
     doc,
     windowEvents,
+    windowListeners,
+    setSafeArea(next) {
+      mockSafeArea = { ...mockSafeArea, ...next };
+    },
+    triggerWindowEvent(type) {
+      for (const fn of windowListeners.get(type) ?? []) {
+        fn();
+      }
+    },
     restore() {
       globalThis.document = prev.document;
       globalThis.window = prev.window;
@@ -412,10 +438,10 @@ describe('web-chrome pure helpers', () => {
     expect(formatBadgeValue(undefined)).toBeNull();
   });
 
-  it('sanitizes inline SVG markup by stripping scripts/events and namespacing internal IDs', () => {
+  it('sanitizes inline SVG markup by stripping scripts/events and namespacing internal IDs case-insensitively', () => {
     env = installMockDom();
     const markup =
-      '<svg viewBox="0 0 24 24" onload="alert(1)"><script>alert(1)</script><linearGradient id="a"/><path d="M3 3h18" fill="url(#a)" onclick="evil()"/></svg>';
+      '<svg viewBox="0 0 24 24" onload="alert(1)"><script>alert(1)</script><linearGradient id="GradA"/><path d="M3 3h18" fill="URL(#GradA)" onclick="evil()"/></svg>';
     const first = sanitizeSvgMarkup(markup);
     const second = sanitizeSvgMarkup(markup);
     expect(first).not.toBeNull();
@@ -426,7 +452,8 @@ describe('web-chrome pure helpers', () => {
 
     const firstId = first.children[0].getAttribute('id');
     const secondId = second.children[0].getAttribute('id');
-    expect(firstId).not.toBe('a');
+    expect(firstId).toMatch(/GradA$/);
+    expect(firstId).not.toBe('GradA');
     expect(firstId).not.toBe(secondId);
     expect(first.children[1].getAttribute('fill')).toBe(`url(#${firstId})`);
     expect(second.children[1].getAttribute('fill')).toBe(`url(#${secondId})`);
@@ -717,5 +744,21 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     homeTab.focus();
     tabbarEl.querySelector('.cap-nn-tabbar-track').dispatchKeydown('ArrowLeft');
     expect(env.doc.activeElement).toBe(settingsTab);
+
+    // Viewport safe-area changes re-emit safeAreaChanged with updated numeric insets, and unsubscribe when disabled
+    const safeAreaEvents = [];
+    await plugin.addListener('safeAreaChanged', (ev) => safeAreaEvents.push(ev.insets));
+    env.setSafeArea({ paddingBottom: '34px' });
+    env.triggerWindowEvent('resize');
+    expect(safeAreaEvents.length).toBe(1);
+    expect(safeAreaEvents[0].bottom).toBe(93);
+
+    // Repeat resize with unchanged safe area does not emit again
+    env.triggerWindowEvent('resize');
+    expect(safeAreaEvents.length).toBe(1);
+
+    // Disabling web chrome removes viewport listeners
+    await plugin.configure({ webChrome: false });
+    expect((env.windowListeners.get('resize') ?? []).length).toBe(0);
   });
 });
