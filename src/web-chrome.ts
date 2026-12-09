@@ -1063,6 +1063,9 @@ export class WebChromeRenderer {
 
     const activeEl = document.activeElement as HTMLElement | null;
     const focusedTabId = activeEl && nav.contains(activeEl) ? (activeEl.dataset?.tabId ?? null) : null;
+    const previousSidebarScrollTop = isSidebar
+      ? ((nav.querySelector('.cap-nn-tabbar-capsule') as HTMLElement | null)?.scrollTop ?? 0)
+      : 0;
 
     this.setInert(nav, false);
     nav.className = shapeClass;
@@ -1292,6 +1295,10 @@ export class WebChromeRenderer {
     track.addEventListener('keydown', navKeyHandler);
 
     nav.replaceChildren(track);
+
+    if (isSidebar && previousSidebarScrollTop > 0) {
+      capsule.scrollTop = previousSidebarScrollTop;
+    }
 
     // Preserve keyboard focus inside the tablist when a tab rerenders.
     if (focusedTabId) {
@@ -1591,12 +1598,21 @@ export class WebChromeRenderer {
         : null;
     const focusedSegmentId =
       activeSegmentEl && segmentsRegion.contains(activeSegmentEl) ? (activeSegmentEl.dataset?.segmentId ?? null) : null;
+    const previousSegmentScrollLeft = new Map<string, number>();
+    segmentsRegion.querySelectorAll('.cap-nn-segment-scroll').forEach((node) => {
+      const el = node as HTMLElement;
+      const groupId = el.dataset?.segmentGroupId;
+      if (groupId) {
+        previousSegmentScrollLeft.set(groupId, el.scrollLeft);
+      }
+    });
 
     const segmentGroups = (navbar.segments ?? []).filter((group) => group.items && group.items.length > 0);
     if (segmentGroups.length > 0) {
       const segmentsContainer = document.createElement('div');
       segmentsContainer.className = 'cap-nn-nav-segments';
       const renderedSegmentButtons: HTMLButtonElement[] = [];
+      const renderedScrollGroups: { groupId: string; el: HTMLElement }[] = [];
       for (const group of segmentGroups) {
         const row = document.createElement('div');
         row.className = 'cap-nn-segment-row';
@@ -1610,6 +1626,9 @@ export class WebChromeRenderer {
         groupEl.className = effectiveStyle === 'scroll' ? 'cap-nn-segment-scroll' : 'cap-nn-segment-control';
         groupEl.setAttribute('role', 'tablist');
         groupEl.dataset.segmentGroupId = group.id;
+        if (effectiveStyle === 'scroll') {
+          renderedScrollGroups.push({ groupId: group.id, el: groupEl });
+        }
 
         group.items.forEach((item, index) => {
           const selected = group.selectedId === item.id;
@@ -1653,6 +1672,13 @@ export class WebChromeRenderer {
         segmentsContainer.append(row);
       }
       segmentsRegion.replaceChildren(segmentsContainer);
+
+      for (const { groupId, el } of renderedScrollGroups) {
+        const savedScrollLeft = previousSegmentScrollLeft.get(groupId);
+        if (savedScrollLeft !== undefined) {
+          el.scrollLeft = savedScrollLeft;
+        }
+      }
 
       if (focusedSegmentGroupId && focusedSegmentId && !collapsed) {
         const restored = renderedSegmentButtons.find(

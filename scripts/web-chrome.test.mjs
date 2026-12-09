@@ -87,6 +87,8 @@ class MockElement {
     this.alt = '';
     this.selectionStart = null;
     this.selectionEnd = null;
+    this.scrollLeft = 0;
+    this.scrollTop = 0;
   }
 
   get isConnected() {
@@ -640,6 +642,7 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
       segments: [
         {
           id: 'scope',
+          style: 'scroll',
           selectedId: 'general',
           items: [
             { id: 'general', title: 'General' },
@@ -656,11 +659,13 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     saveBtn.click();
     expect(itemEvents).toEqual([{ id: 'save', title: 'Save', placement: 'right' }]);
 
-    // Unrelated tabbar update preserves focus on navbar Save button
+    // Unrelated tabbar update preserves focus on navbar Save button and segment scroll position
+    env.doc.getElementById(WEB_NAVBAR_ID).querySelector('.cap-nn-segment-scroll').scrollLeft = 140;
     await plugin.setTabbar({ hidden: true });
     expect(env.doc.activeElement).toBe(
       env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-nav-item-id="save"]'),
     );
+    expect(env.doc.getElementById(WEB_NAVBAR_ID).querySelector('.cap-nn-segment-scroll').scrollLeft).toBe(140);
 
     const billingSeg = env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]');
     billingSeg.focus();
@@ -669,6 +674,7 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     expect(env.doc.activeElement).toBe(
       env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]'),
     );
+    expect(env.doc.getElementById(WEB_NAVBAR_ID).querySelector('.cap-nn-segment-scroll').scrollLeft).toBe(140);
 
     // Inherited document RTL direction flips horizontal tab keyboard navigation
     env.doc.documentElement.setAttribute('dir', 'rtl');
