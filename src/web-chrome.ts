@@ -1552,10 +1552,19 @@ export class WebChromeRenderer {
     }
 
     // Optional segment rows
+    const activeSegmentEl = document.activeElement as HTMLElement | null;
+    const focusedSegmentGroupId =
+      activeSegmentEl && segmentsRegion.contains(activeSegmentEl)
+        ? (activeSegmentEl.dataset?.segmentGroupId ?? null)
+        : null;
+    const focusedSegmentId =
+      activeSegmentEl && segmentsRegion.contains(activeSegmentEl) ? (activeSegmentEl.dataset?.segmentId ?? null) : null;
+
     const segmentGroups = (navbar.segments ?? []).filter((group) => group.items && group.items.length > 0);
     if (segmentGroups.length > 0) {
       const segmentsContainer = document.createElement('div');
       segmentsContainer.className = 'cap-nn-nav-segments';
+      const renderedSegmentButtons: HTMLButtonElement[] = [];
       for (const group of segmentGroups) {
         const row = document.createElement('div');
         row.className = 'cap-nn-segment-row';
@@ -1579,6 +1588,7 @@ export class WebChromeRenderer {
           if (selected) {
             btn.classList.add('is-selected');
           }
+          btn.dataset.segmentGroupId = group.id;
           btn.dataset.segmentId = item.id;
           btn.setAttribute('role', 'tab');
           btn.setAttribute('aria-selected', selected ? 'true' : 'false');
@@ -1603,6 +1613,7 @@ export class WebChromeRenderer {
             }
             onSegmentSelect(group, item.id, index);
           });
+          renderedSegmentButtons.push(btn);
           groupEl.append(btn);
         });
 
@@ -1610,6 +1621,16 @@ export class WebChromeRenderer {
         segmentsContainer.append(row);
       }
       segmentsRegion.replaceChildren(segmentsContainer);
+
+      if (focusedSegmentGroupId && focusedSegmentId && !collapsed) {
+        const restored = renderedSegmentButtons.find(
+          (btn) =>
+            !btn.disabled &&
+            btn.dataset.segmentGroupId === focusedSegmentGroupId &&
+            btn.dataset.segmentId === focusedSegmentId,
+        );
+        restored?.focus({ preventScroll: true });
+      }
     } else {
       segmentsRegion.replaceChildren();
     }

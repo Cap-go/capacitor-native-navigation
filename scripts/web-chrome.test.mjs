@@ -427,7 +427,7 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     });
 
     expect(navRes.insets.navbarHeight).toBe(44);
-    expect(tabRes.insets.tabbarHeight).toBe(59);
+    expect(tabRes.insets.tabbarHeight).toBe(49);
     expect(env.doc.getElementById(WEB_NAVBAR_ID)).toBeNull();
     expect(env.doc.getElementById(WEB_TABBAR_ID)).toBeNull();
   });
@@ -648,7 +648,12 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-nav-item-id="save"]').click();
     expect(itemEvents).toEqual([{ id: 'save', title: 'Save', placement: 'right' }]);
 
-    env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]').click();
+    const billingSeg = env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]');
+    billingSeg.focus();
+    billingSeg.click();
     expect(segmentEvents).toEqual([{ groupId: 'scope', id: 'billing', index: 1 }]);
+    expect(env.doc.activeElement).toBe(
+      env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]'),
+    );
   });
 });

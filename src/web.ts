@@ -229,6 +229,14 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
 
   private tabbarMetrics(): { barHeight: number; bottomGap: number; centerButtonLift: number; totalHeight: number } {
     const style = this.tabbar.style;
+    if (!style && !this.isWebTabbarEnabled()) {
+      return {
+        barHeight: DEFAULT_TABBAR_HEIGHT,
+        bottomGap: 0,
+        centerButtonLift: 0,
+        totalHeight: DEFAULT_TABBAR_HEIGHT,
+      };
+    }
     const defaultHeight = style?.shape === 'curve' ? 76 : style?.shape === 'floating' ? 64 : DEFAULT_TABBAR_HEIGHT;
     const barHeight = style?.height ?? defaultHeight;
     const bottomGap = style?.bottomGap ?? (style?.shape === 'curve' ? 0 : 10);
