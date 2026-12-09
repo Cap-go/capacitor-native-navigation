@@ -1,13 +1,17 @@
 import { WebPlugin } from '@capacitor/core';
 
 import type {
+  NativeNavigationBarButton,
   NativeNavigationBeginTransitionOptions,
+  NativeNavigationColors,
   NativeNavigationConfigureOptions,
   NativeNavigationFinishTransitionOptions,
+  NativeNavigationGlassOptions,
   NativeNavigationInsets,
   NativeNavigationInsetsResult,
   NativeNavigationNavbarOptions,
   NativeNavigationNavbarScrollEvent,
+  NativeNavigationNavbarSegmentGroup,
   NativeNavigationPlugin,
   NativeNavigationPullToRefreshOptions,
   NativeNavigationTabbarOptions,
@@ -15,8 +19,13 @@ import type {
   NativeNavigationTransitionResult,
   PluginVersionResult,
 } from './definitions';
+import type { VisibleTabEntry } from './web-chrome';
+import { WEB_SEARCH_ID, WEB_SEARCH_STYLE_ID, WebChromeRenderer, resolveVisibleTabs } from './web-chrome';
 
 const DEFAULT_NAVBAR_HEIGHT = 44;
+const LARGE_TITLE_ROW_HEIGHT = 48;
+const SEARCH_ROW_HEIGHT = 52;
+const SEGMENT_ROW_HEIGHT = 44;
 const DEFAULT_TABBAR_HEIGHT = 49;
 const DEFAULT_TRANSITION_DURATION = 350;
 
@@ -25,16 +34,19 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     contentInsetMode: 'css',
     enabled: true,
     platformStyle: 'auto',
+    webChrome: false,
   };
   private navbar: NativeNavigationNavbarOptions = { hidden: true };
   private tabbar: NativeNavigationTabbarOptions = { hidden: true };
   private activeTransition: NativeNavigationTransitionResult | null = null;
   private navbarScrollCollapsed = false;
-  private navbarScrollSamples = new Map<string, number>();
-  private navbarScrollListeners: { target: EventTarget; listener: () => void }[] = [];
+  private tabbarMinimized = false;
+  private scrollSamples = new Map<string, number>();
+  private scrollListeners: { target: EventTarget; listener: () => void }[] = [];
   private searchApplying = false;
   /** Last `search.text` from `setNavbar`. Null after the row is removed. */
   private lastSuppliedSearchText: string | null = null;
+  private readonly chrome = new WebChromeRenderer();
 
   async configure(options: NativeNavigationConfigureOptions = {}): Promise<NativeNavigationInsetsResult> {
     this.config = {
@@ -49,6 +61,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         ...options.glass,
       },
     };
+    this.configureScrollListeners();
     return this.applyInsets();
   }
 
@@ -57,24 +70,24 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       this.navbarScrollCollapsed = false;
     }
 
+    const nextColors =
+      options.colors !== undefined ? { ...options.colors } : 'colors' in options ? undefined : this.navbar.colors;
+    const nextGlass =
+      options.glass !== undefined ? { ...options.glass } : 'glass' in options ? undefined : this.navbar.glass;
+
     this.navbar = {
       ...this.navbar,
       ...options,
-      colors: {
-        ...this.navbar.colors,
-        ...options.colors,
-      },
-      glass: {
-        ...this.navbar.glass,
-        ...options.glass,
-      },
+      hidden: options.hidden ?? false,
+      colors: nextColors,
+      glass: nextGlass,
     };
-    this.configureNavbarScrollListener();
+    this.configureScrollListeners();
     return this.applyInsets();
   }
 
   async reportNavbarScroll(options: NativeNavigationNavbarScrollEvent): Promise<void> {
-    this.applyNavbarScrollSample(options.offsetY, options.deltaY);
+    this.applyScrollSample(options.offsetY, options.deltaY);
     await this.applyInsets();
   }
 
@@ -87,22 +100,25 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
   }
 
   async setTabbar(options: NativeNavigationTabbarOptions): Promise<NativeNavigationInsetsResult> {
+    const nextColors =
+      options.colors !== undefined ? { ...options.colors } : 'colors' in options ? undefined : this.tabbar.colors;
+    const nextStyle =
+      options.style !== undefined ? { ...options.style } : 'style' in options ? undefined : this.tabbar.style;
+    const nextGlass =
+      options.glass !== undefined ? { ...options.glass } : 'glass' in options ? undefined : this.tabbar.glass;
+
     this.tabbar = {
       ...this.tabbar,
       ...options,
-      colors: {
-        ...this.tabbar.colors,
-        ...options.colors,
-      },
-      style: {
-        ...this.tabbar.style,
-        ...options.style,
-      },
-      glass: {
-        ...this.tabbar.glass,
-        ...options.glass,
-      },
+      hidden: options.hidden ?? false,
+      colors: nextColors,
+      style: nextStyle,
+      glass: nextGlass,
     };
+    if (!this.canMinimizeTabbar()) {
+      this.tabbarMinimized = false;
+    }
+    this.configureScrollListeners();
     return this.applyInsets();
   }
 
@@ -140,6 +156,34 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     };
   }
 
+  private isWebNavbarEnabled(): boolean {
+    const mode = this.config.webChrome;
+    if (!mode) {
+      return false;
+    }
+    return mode === true ? true : mode.navbar !== false;
+  }
+
+  private isWebTabbarEnabled(): boolean {
+    const mode = this.config.webChrome;
+    if (!mode) {
+      return false;
+    }
+    return mode === true ? true : mode.tabbar !== false;
+  }
+
+  private canMinimizeTabbar(): boolean {
+    return (
+      this.config.enabled !== false &&
+      this.isWebTabbarEnabled() &&
+      this.tabbar.hidden !== true &&
+      this.tabbar.minimizeBehavior === 'onScrollDown' &&
+      this.tabbar.style?.shape !== 'curve' &&
+      this.tabbar.style?.placement !== 'sidebar' &&
+      this.tabbar.icons !== false
+    );
+  }
+
   private createTransition(
     id = `transition-${Date.now()}`,
     direction: NativeNavigationTransitionDirection = 'forward',
@@ -148,8 +192,23 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     return { id, direction, duration };
   }
 
+  private largeTitleHeight(): number {
+    if (!this.isWebNavbarEnabled() || !this.navbar.large || !this.navbar.title) {
+      return 0;
+    }
+    return LARGE_TITLE_ROW_HEIGHT;
+  }
+
+  private segmentRowsHeight(): number {
+    if (!this.isWebNavbarEnabled()) {
+      return 0;
+    }
+    const groups = (this.navbar.segments ?? []).filter((group) => group.items && group.items.length > 0);
+    return groups.length * SEGMENT_ROW_HEIGHT;
+  }
+
   private navbarContentHeight(): number {
-    return DEFAULT_NAVBAR_HEIGHT + this.searchRowHeight();
+    return DEFAULT_NAVBAR_HEIGHT + this.largeTitleHeight() + this.searchRowHeight() + this.segmentRowsHeight();
   }
 
   private searchRowHeight(): number {
@@ -158,7 +217,22 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       return 0;
     }
     // `placement: 'button'` is the iOS 26 detached search control. Web keeps the stacked field.
-    return 52;
+    return SEARCH_ROW_HEIGHT;
+  }
+
+  private tabbarMetrics(): { barHeight: number; bottomGap: number; centerButtonLift: number; totalHeight: number } {
+    const style = this.tabbar.style;
+    const defaultHeight = style?.shape === 'curve' ? 76 : style?.shape === 'floating' ? 64 : DEFAULT_TABBAR_HEIGHT;
+    const barHeight = style?.height ?? defaultHeight;
+    const bottomGap = style?.bottomGap ?? (style?.shape === 'curve' ? 0 : 10);
+    const centerButtonLift =
+      style?.shape === 'curve' ? (style.centerButtonLift ?? (style.centerButtonDiameter ?? 56) / 2) : 0;
+    return {
+      barHeight,
+      bottomGap,
+      centerButtonLift,
+      totalHeight: Math.ceil(barHeight + bottomGap + centerButtonLift),
+    };
   }
 
   private tabbarEdges(): { left: number; right: number; bottom: number; cross: number } {
@@ -169,17 +243,17 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       const rtl = this.tabbar.layoutDirection === 'rtl';
       return { left: rtl ? rail : 0, right: rtl ? 0 : rail, bottom: 0, cross: rail };
     }
-    return { left: 0, right: 0, bottom: this.currentTabbarHeight(), cross: 0 };
+    return { left: 0, right: 0, bottom: this.tabbarMetrics().totalHeight, cross: 0 };
   }
 
   private ensureSearchStyles(): void {
-    if (document.getElementById('cap-native-navigation-search-style')) {
+    if (document.getElementById(WEB_SEARCH_STYLE_ID)) {
       return;
     }
     const style = document.createElement('style');
-    style.id = 'cap-native-navigation-search-style';
+    style.id = WEB_SEARCH_STYLE_ID;
     style.textContent = `
-      #cap-native-navigation-search {
+      #${WEB_SEARCH_ID} {
         position: fixed;
         z-index: 30;
         display: flex;
@@ -189,7 +263,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         padding: 0;
         pointer-events: auto;
       }
-      #cap-native-navigation-search input {
+      #${WEB_SEARCH_ID} input {
         width: 100%;
         height: 36px;
         border: 0;
@@ -208,24 +282,24 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         -webkit-tap-highlight-color: transparent;
         transition: background-color 160ms cubic-bezier(0.23, 1, 0.32, 1);
       }
-      #cap-native-navigation-search input::placeholder {
+      #${WEB_SEARCH_ID} input::placeholder {
         color: rgba(60, 60, 67, 0.6);
         color: light-dark(rgba(60, 60, 67, 0.6), rgba(235, 235, 245, 0.6));
         opacity: 1;
       }
-      #cap-native-navigation-search input:focus {
+      #${WEB_SEARCH_ID} input:focus {
         background: rgba(120, 120, 128, 0.24);
         background: light-dark(rgba(120, 120, 128, 0.24), rgba(120, 120, 128, 0.4));
       }
-      #cap-native-navigation-search input:focus-visible {
+      #${WEB_SEARCH_ID} input:focus-visible {
         outline: 2px solid #0a84ff;
         outline-offset: 1px;
       }
-      #cap-native-navigation-search input:disabled {
+      #${WEB_SEARCH_ID} input:disabled {
         opacity: 0.5;
       }
       @media (prefers-reduced-motion: reduce) {
-        #cap-native-navigation-search input {
+        #${WEB_SEARCH_ID} input {
           transition: none;
         }
       }
@@ -233,23 +307,22 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     document.head.append(style);
   }
 
-  private syncSearchChrome(navbarHeight: number): void {
+  private prepareSearchElement(visible: boolean): HTMLFormElement | null {
     if (typeof document === 'undefined') {
-      return;
+      return null;
     }
-    const existing = document.getElementById('cap-native-navigation-search');
-    const visible = navbarHeight > 0 && this.searchRowHeight() > 0;
+    const existing = document.getElementById(WEB_SEARCH_ID) as HTMLFormElement | null;
     if (!visible) {
       existing?.remove();
       this.lastSuppliedSearchText = null;
-      return;
+      return null;
     }
 
     this.ensureSearchStyles();
     let form = existing;
     if (!form) {
       form = document.createElement('form');
-      form.id = 'cap-native-navigation-search';
+      form.id = WEB_SEARCH_ID;
       form.setAttribute('role', 'search');
       const input = document.createElement('input');
       input.type = 'search';
@@ -281,28 +354,40 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         }
       });
       form.append(input);
-      document.body.append(form);
     }
 
     const input = form.querySelector('input');
-    if (!input) {
+    if (input) {
+      const search = this.navbar.search;
+      input.placeholder = search?.placeholder || 'Search';
+      input.disabled = search?.enabled === false;
+      const text = search?.text ?? '';
+      const focused = document.activeElement === input;
+      const suppliedChanged = text !== this.lastSuppliedSearchText;
+      this.lastSuppliedSearchText = text;
+      if (input.value !== text && (!focused || suppliedChanged)) {
+        this.searchApplying = true;
+        input.value = text;
+        this.searchApplying = false;
+      }
+    }
+
+    return form;
+  }
+
+  private syncStandaloneSearchChrome(navbarHeight: number, edges: { left: number; right: number }): void {
+    if (typeof document === 'undefined') {
       return;
     }
-    const search = this.navbar.search;
-    input.placeholder = search?.placeholder || 'Search';
-    input.disabled = search?.enabled === false;
-    const text = search?.text ?? '';
-    const focused = document.activeElement === input;
-    const suppliedChanged = text !== this.lastSuppliedSearchText;
-    this.lastSuppliedSearchText = text;
-    if (input.value !== text && (!focused || suppliedChanged)) {
-      this.searchApplying = true;
-      input.value = text;
-      this.searchApplying = false;
+    const visible = navbarHeight > 0 && this.searchRowHeight() > 0;
+    const form = this.prepareSearchElement(visible);
+    if (!form) {
+      return;
+    }
+    if (form.parentElement !== document.body) {
+      document.body.append(form);
     }
     const row = this.searchRowHeight();
-    const tabbarVisible = this.config.enabled !== false && this.tabbar.hidden !== true;
-    const edges = tabbarVisible ? this.tabbarEdges() : { left: 0, right: 0, bottom: 0, cross: 0 };
     form.style.top = `calc(env(safe-area-inset-top, 0px) + ${Math.max(0, navbarHeight - row)}px)`;
     form.style.height = `${row}px`;
     // Keep the field clear of the notch and rounded corners in landscape.
@@ -316,48 +401,95 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     this.dispatchWindowEvent('navbarSearch', event);
   }
 
-  private currentTabbarHeight(): number {
-    const style = this.tabbar.style;
-    if (!style) {
-      return DEFAULT_TABBAR_HEIGHT;
-    }
-
-    const defaultHeight = style.shape === 'curve' ? 76 : style.shape === 'floating' ? 64 : DEFAULT_TABBAR_HEIGHT;
-    const height = style.height ?? defaultHeight;
-    const bottomGap = style.bottomGap ?? (style.shape === 'curve' ? 0 : 10);
-    const centerButtonLift =
-      style.shape === 'curve' ? (style.centerButtonLift ?? (style.centerButtonDiameter ?? 56) / 2) : 0;
-    return Math.ceil(height + bottomGap + centerButtonLift);
+  private handleTabSelect(entry: VisibleTabEntry): void {
+    this.tabbar = {
+      ...this.tabbar,
+      selectedId: entry.tab.id,
+    };
+    this.tabbarMinimized = false;
+    this.syncWebChrome(this.currentTabbarEdges(), this.currentNavbarChromeHeight());
+    const event = {
+      id: entry.tab.id,
+      index: entry.sourceIndex,
+      title: entry.tab.title,
+    };
+    this.notifyListeners('tabSelect', event);
+    this.dispatchWindowEvent('tabSelect', event);
   }
 
-  private configureNavbarScrollListener(): void {
+  private handleNavbarBack(): void {
+    const event = { source: 'navbar' as const };
+    this.notifyListeners('navbarBack', event);
+    this.dispatchWindowEvent('navbarBack', event);
+  }
+
+  private handleNavbarItemTap(item: NativeNavigationBarButton, placement: 'left' | 'right'): void {
+    const event = {
+      id: item.id,
+      title: item.title,
+      placement,
+    };
+    this.notifyListeners('navbarItemTap', event);
+    this.dispatchWindowEvent('navbarItemTap', event);
+  }
+
+  private handleNavbarSegmentSelect(group: NativeNavigationNavbarSegmentGroup, itemId: string, index: number): void {
+    if (this.navbar.segments) {
+      this.navbar = {
+        ...this.navbar,
+        segments: this.navbar.segments.map((candidate) =>
+          candidate.id === group.id ? { ...candidate, selectedId: itemId } : candidate,
+        ),
+      };
+      this.syncWebChrome(this.currentTabbarEdges(), this.currentNavbarChromeHeight());
+    }
+    const event = {
+      groupId: group.id,
+      id: itemId,
+      index,
+    };
+    this.notifyListeners('navbarSegmentSelect', event);
+    this.dispatchWindowEvent('navbarSegmentSelect', event);
+  }
+
+  private configureScrollListeners(): void {
     if (typeof window === 'undefined') {
       return;
     }
 
-    for (const binding of this.navbarScrollListeners) {
+    for (const binding of this.scrollListeners) {
       binding.target.removeEventListener('scroll', binding.listener);
     }
-    this.navbarScrollListeners = [];
-    this.navbarScrollSamples.clear();
+    this.scrollListeners = [];
+    this.scrollSamples.clear();
 
-    const behavior = this.navbar.scrollBehavior ?? 'none';
-    if (behavior === 'none' || this.navbar.hidden === true) {
+    const navbarScrollActive =
+      this.config.enabled !== false && this.navbar.hidden !== true && (this.navbar.scrollBehavior ?? 'none') !== 'none';
+    const tabbarMinimizeActive = this.canMinimizeTabbar();
+
+    if (!navbarScrollActive) {
       this.navbarScrollCollapsed = false;
+    }
+    if (!tabbarMinimizeActive) {
+      this.tabbarMinimized = false;
+    }
+    if (!navbarScrollActive && !tabbarMinimizeActive) {
       return;
     }
 
     const bind = (key: string, target: EventTarget, readOffset: () => number) => {
       const listener = () => {
         const offsetY = readOffset();
-        const previous = this.navbarScrollSamples.get(key) ?? offsetY;
+        const previous = this.scrollSamples.get(key) ?? offsetY;
         const deltaY = offsetY - previous;
-        this.navbarScrollSamples.set(key, offsetY);
-        this.applyNavbarScrollSample(offsetY, deltaY);
-        void this.applyInsets();
+        this.scrollSamples.set(key, offsetY);
+        const changed = this.applyScrollSample(offsetY, deltaY);
+        if (changed) {
+          void this.applyInsets();
+        }
       };
       target.addEventListener('scroll', listener, { passive: true });
-      this.navbarScrollListeners.push({ target, listener });
+      this.scrollListeners.push({ target, listener });
     };
 
     const readOffset = (target: Window | HTMLElement) => {
@@ -384,37 +516,139 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     });
   }
 
-  private applyNavbarScrollSample(offsetY: number, deltaY: number): void {
-    const behavior = this.navbar.scrollBehavior ?? 'none';
-    if (behavior === 'none') {
-      return;
-    }
-
+  private applyScrollSample(offsetY: number, deltaY: number): boolean {
     const threshold = this.navbar.scrollThreshold ?? 8;
     const atTop = offsetY <= threshold;
-    let nextCollapsed = this.navbarScrollCollapsed;
+    let changed = false;
 
-    if (atTop && nextCollapsed) {
-      nextCollapsed = false;
-    } else if (deltaY > threshold) {
-      if (behavior === 'hideOnScrollDown' || behavior === 'both') {
-        nextCollapsed = true;
-      }
-    } else if (deltaY < -threshold) {
-      if (behavior === 'revealOnScrollUp' || behavior === 'both') {
+    const behavior = this.navbar.scrollBehavior ?? 'none';
+    if (behavior !== 'none') {
+      let nextCollapsed = this.navbarScrollCollapsed;
+      if (atTop && nextCollapsed) {
         nextCollapsed = false;
+      } else if (deltaY > threshold) {
+        if (behavior === 'hideOnScrollDown' || behavior === 'both') {
+          nextCollapsed = true;
+        }
+      } else if (deltaY < -threshold) {
+        if (behavior === 'revealOnScrollUp' || behavior === 'both') {
+          nextCollapsed = false;
+        }
+      }
+      if (nextCollapsed !== this.navbarScrollCollapsed) {
+        this.navbarScrollCollapsed = nextCollapsed;
+        changed = true;
       }
     }
 
-    this.navbarScrollCollapsed = nextCollapsed;
+    if (this.canMinimizeTabbar()) {
+      let nextMinimized = this.tabbarMinimized;
+      if (atTop && nextMinimized) {
+        nextMinimized = false;
+      } else if (deltaY > threshold) {
+        nextMinimized = true;
+      } else if (deltaY < -threshold) {
+        nextMinimized = false;
+      }
+      if (nextMinimized !== this.tabbarMinimized) {
+        this.tabbarMinimized = nextMinimized;
+        changed = true;
+      }
+    }
+
+    return changed;
   }
 
-  private applyInsets(): NativeNavigationInsetsResult {
+  private mergedColors(override?: NativeNavigationColors): NativeNavigationColors {
+    return {
+      ...this.config.colors,
+      ...override,
+    };
+  }
+
+  private mergedGlass(override?: NativeNavigationGlassOptions): NativeNavigationGlassOptions {
+    return {
+      ...this.config.glass,
+      ...override,
+    };
+  }
+
+  private currentTabbarEdges(): { left: number; right: number; bottom: number; cross: number } {
+    const hasTabs =
+      !this.isWebTabbarEnabled() ||
+      this.tabbar.tabs === undefined ||
+      resolveVisibleTabs(this.tabbar.tabs, this.tabbar.selectedId).length > 0;
+    const tabbarVisible = this.config.enabled !== false && this.tabbar.hidden !== true && hasTabs;
+    return tabbarVisible ? this.tabbarEdges() : { left: 0, right: 0, bottom: 0, cross: 0 };
+  }
+
+  private currentNavbarChromeHeight(): number {
+    const navbarVisible = this.config.enabled !== false && this.navbar.hidden !== true;
+    return navbarVisible && !this.navbarScrollCollapsed ? this.navbarContentHeight() : 0;
+  }
+
+  private syncWebChrome(
+    edges: { left: number; right: number; bottom: number; cross: number },
+    navbarChromeHeight: number,
+  ): void {
     const enabled = this.config.enabled !== false;
     const navbarVisible = enabled && this.navbar.hidden !== true;
     const tabbarVisible = enabled && this.tabbar.hidden !== true;
-    const navbarChromeHeight = navbarVisible && !this.navbarScrollCollapsed ? this.navbarContentHeight() : 0;
-    const tabbarEdges = tabbarVisible ? this.tabbarEdges() : { left: 0, right: 0, bottom: 0, cross: 0 };
+    const platformStyle = this.config.platformStyle ?? 'auto';
+    const metrics = this.tabbarMetrics();
+
+    if (this.isWebNavbarEnabled()) {
+      const searchElement =
+        navbarVisible && this.searchRowHeight() > 0
+          ? this.prepareSearchElement(true)
+          : this.prepareSearchElement(false);
+      this.chrome.syncNavbar({
+        visible: navbarVisible,
+        collapsed: this.navbarScrollCollapsed,
+        navbar: this.navbar,
+        colors: this.mergedColors(this.navbar.colors),
+        glass: this.mergedGlass(this.navbar.glass),
+        platformStyle,
+        sidebarEdges: { left: edges.left, right: edges.right },
+        searchElement,
+        onBack: () => this.handleNavbarBack(),
+        onItemTap: (item, placement) => this.handleNavbarItemTap(item, placement),
+        onSegmentSelect: (group, itemId, index) => this.handleNavbarSegmentSelect(group, itemId, index),
+      });
+    } else {
+      this.chrome.syncNavbar({
+        visible: false,
+        collapsed: false,
+        navbar: this.navbar,
+        colors: {},
+        glass: {},
+        platformStyle,
+        sidebarEdges: { left: 0, right: 0 },
+        searchElement: null,
+        onBack: () => undefined,
+        onItemTap: () => undefined,
+        onSegmentSelect: () => undefined,
+      });
+      this.syncStandaloneSearchChrome(navbarChromeHeight, { left: edges.left, right: edges.right });
+    }
+
+    this.chrome.syncTabbar({
+      visible: tabbarVisible && this.isWebTabbarEnabled(),
+      tabbar: this.tabbar,
+      colors: this.mergedColors(this.tabbar.colors),
+      glass: this.mergedGlass(this.tabbar.glass),
+      platformStyle,
+      minimized: this.tabbarMinimized,
+      barHeight: metrics.barHeight,
+      bottomGap: metrics.bottomGap,
+      totalHeight: metrics.totalHeight,
+      onSelect: (entry) => this.handleTabSelect(entry),
+    });
+  }
+
+  private applyInsets(): NativeNavigationInsetsResult {
+    const navbarChromeHeight = this.currentNavbarChromeHeight();
+    const tabbarEdges = this.currentTabbarEdges();
     const insets: NativeNavigationInsets = {
       top: navbarChromeHeight,
       right: tabbarEdges.right,
@@ -447,7 +681,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       }
     }
 
-    this.syncSearchChrome(navbarChromeHeight);
+    this.syncWebChrome(tabbarEdges, navbarChromeHeight);
     const event = { insets };
     this.notifyListeners('safeAreaChanged', event);
     this.dispatchWindowEvent('safeAreaChanged', event);

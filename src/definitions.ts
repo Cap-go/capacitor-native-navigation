@@ -268,6 +268,27 @@ export interface NativeNavigationColors {
 }
 
 /**
+ * Fine-grained control for web DOM chrome rendering.
+ *
+ * @since 9.2.0
+ */
+export interface NativeNavigationWebChromeOptions {
+  /**
+   * Render the navbar DOM (title, subtitle, back button, action items, search
+   * field, and segment rows) on the web platform. Defaults to `true` when
+   * `webChrome` is an object.
+   */
+  navbar?: boolean;
+
+  /**
+   * Render the tabbar DOM (floating capsule, curved center action, detached
+   * trailing tab, or sidebar rail) on the web platform. Defaults to `true`
+   * when `webChrome` is an object.
+   */
+  tabbar?: boolean;
+}
+
+/**
  * Global plugin configuration.
  */
 export interface NativeNavigationConfigureOptions {
@@ -275,6 +296,22 @@ export interface NativeNavigationConfigureOptions {
    * Enables or disables the native chrome host.
    */
   enabled?: boolean;
+
+  /**
+   * Opt into rendering interactive DOM chrome (navbar and tabbar) on the web
+   * platform.
+   *
+   * Off by default so existing web apps that only consume CSS insets or draw
+   * their own web navigation are not affected. Pass `true` to render both the
+   * web navbar and web tabbar, or pass `{ navbar, tabbar }` to opt in per bar.
+   * Ignored on iOS and Android, which always render native bars.
+   *
+   * Future major default candidate: `true` in Capacitor 10.
+   *
+   * @default false
+   * @since 9.2.0
+   */
+  webChrome?: boolean | NativeNavigationWebChromeOptions;
 
   /**
    * Native style preference. `auto` uses the current platform.
