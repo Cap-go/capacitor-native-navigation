@@ -456,7 +456,8 @@ export class WebChromeRenderer {
         bottom: calc(env(safe-area-inset-bottom, 0px) + var(--cap-nn-bottom-gap));
         display: flex;
         justify-content: center;
-        padding-inline: max(var(--cap-nn-margin), env(safe-area-inset-left, 0px));
+        padding-left: max(var(--cap-nn-margin), env(safe-area-inset-left, 0px));
+        padding-right: max(var(--cap-nn-margin), env(safe-area-inset-right, 0px));
       }
       #${WEB_TABBAR_ID}.shape-floating.align-start {
         justify-content: flex-start;
@@ -573,7 +574,8 @@ export class WebChromeRenderer {
         grid-template-columns: repeat(var(--cap-nn-tab-count, 1), minmax(0, 1fr));
         align-items: center;
         min-height: calc(var(--cap-nn-bar-height) + env(safe-area-inset-bottom, 0px));
-        padding: 4px 10px calc(4px + env(safe-area-inset-bottom, 0px));
+        padding: 4px max(10px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px))
+          max(10px, env(safe-area-inset-left, 0px));
         border-radius: var(--cap-nn-radius);
         background: var(--cap-nn-bg);
         box-shadow: inset 0 1px 0 var(--cap-nn-border);
@@ -781,7 +783,8 @@ export class WebChromeRenderer {
         align-items: center;
         gap: 8px;
         height: 44px;
-        padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+        padding-left: max(12px, env(safe-area-inset-left, 0px));
+        padding-right: max(12px, env(safe-area-inset-right, 0px));
       }
       #${WEB_NAVBAR_ID} .cap-nn-nav-leading,
       #${WEB_NAVBAR_ID} .cap-nn-nav-trailing {
@@ -905,7 +908,8 @@ export class WebChromeRenderer {
         display: flex;
         align-items: center;
         height: 52px;
-        padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+        padding-left: max(16px, env(safe-area-inset-left, 0px));
+        padding-right: max(16px, env(safe-area-inset-right, 0px));
       }
       #${WEB_NAVBAR_ID} .cap-nn-nav-search-slot #${WEB_SEARCH_ID} {
         position: static;
@@ -1161,7 +1165,10 @@ export class WebChromeRenderer {
       const centerRatio = this.isRtlElement(nav)
         ? (capsuleEntries.length - 0.5 - centerIndex) / capsuleEntries.length
         : (centerIndex + 0.5) / capsuleEntries.length;
-      nav.style.setProperty('--cap-nn-center-x', `calc(10px + (100% - 20px) * ${centerRatio})`);
+      nav.style.setProperty(
+        '--cap-nn-center-x',
+        `calc(max(10px, env(safe-area-inset-left, 0px)) + (100% - max(10px, env(safe-area-inset-left, 0px)) - max(10px, env(safe-area-inset-right, 0px))) * ${centerRatio})`,
+      );
     }
 
     const defaultIconSize = barHeight < 56 ? 20 : 22;

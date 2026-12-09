@@ -532,7 +532,9 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     });
     const curve = env.doc.getElementById(WEB_TABBAR_ID);
     expect(curve.classList.contains('shape-curve')).toBe(true);
-    expect(curve.style.getPropertyValue('--cap-nn-center-x')).toBe('calc(10px + (100% - 20px) * 0.375)');
+    expect(curve.style.getPropertyValue('--cap-nn-center-x')).toBe(
+      'calc(max(10px, env(safe-area-inset-left, 0px)) + (100% - max(10px, env(safe-area-inset-left, 0px)) - max(10px, env(safe-area-inset-right, 0px))) * 0.375)',
+    );
     const centerBtn = curve.querySelector('.is-center');
     expect(centerBtn?.dataset.tabId).toBe('capture');
     expect(centerBtn?.querySelector('.cap-nn-tab-label')?.textContent).toBe('Capture');
