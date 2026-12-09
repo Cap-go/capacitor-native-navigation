@@ -286,7 +286,6 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
         padding: 0 12px;
         font: inherit;
         font-size: 17px;
-        color-scheme: light dark;
         color: #111827;
         background: rgba(120, 120, 128, 0.16);
         color: light-dark(#111827, #f8fafc);
@@ -677,10 +676,18 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
 
     if (this.config.contentInsetMode !== 'none' && typeof document !== 'undefined') {
       const root = document.documentElement;
+      const rightCss =
+        insets.right > 0 && this.isWebTabbarEnabled()
+          ? `max(${insets.right}px, calc(env(safe-area-inset-right, 0px) + ${Math.max(0, insets.right - 12)}px))`
+          : `${insets.right}px`;
+      const leftCss =
+        insets.left > 0 && this.isWebTabbarEnabled()
+          ? `max(${insets.left}px, calc(env(safe-area-inset-left, 0px) + ${Math.max(0, insets.left - 12)}px))`
+          : `${insets.left}px`;
       root.style.setProperty('--cap-native-navigation-top', `${insets.top}px`);
-      root.style.setProperty('--cap-native-navigation-right', `${insets.right}px`);
+      root.style.setProperty('--cap-native-navigation-right', rightCss);
       root.style.setProperty('--cap-native-navigation-bottom', `${insets.bottom}px`);
-      root.style.setProperty('--cap-native-navigation-left', `${insets.left}px`);
+      root.style.setProperty('--cap-native-navigation-left', leftCss);
       root.style.setProperty('--cap-native-navbar-height', `${insets.navbarHeight}px`);
       root.style.setProperty('--cap-native-tabbar-height', `${insets.tabbarHeight}px`);
       root.style.setProperty('--cap-native-system-tabbar-height', `${insets.systemTabbarHeight}px`);

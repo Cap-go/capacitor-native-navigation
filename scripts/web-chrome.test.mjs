@@ -552,6 +552,9 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     expect(sidebar.getAttribute('dir')).toBe('rtl');
     expect(sidebarRes.insets.left).toBe(96);
     expect(sidebarRes.insets.bottom).toBe(0);
+    expect(env.doc.documentElement.style.getPropertyValue('--cap-native-navigation-left')).toBe(
+      'max(96px, calc(env(safe-area-inset-left, 0px) + 84px))',
+    );
   });
 
   it('installs navbar icon styles in navbar-only mode, keeps search input connected, includes subtitle in large inset, and ignores scroll on hidden navbar', async () => {

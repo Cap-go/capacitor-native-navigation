@@ -433,7 +433,6 @@ export class WebChromeRenderer {
         z-index: 30;
         box-sizing: border-box;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        color-scheme: light dark;
         color: var(--cap-nn-inactive);
         pointer-events: none;
         user-select: none;
@@ -760,7 +759,6 @@ export class WebChromeRenderer {
         box-sizing: border-box;
         padding-top: env(safe-area-inset-top, 0px);
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        color-scheme: light dark;
         color: var(--cap-nn-nav-fg);
         background: var(--cap-nn-nav-bg);
         box-shadow: inset 0 -1px 0 var(--cap-nn-nav-border);
@@ -1373,8 +1371,14 @@ export class WebChromeRenderer {
 
     header.classList.toggle('is-collapsed', collapsed);
     this.setInert(header, collapsed);
-    header.style.left = sidebarEdges.left > 0 ? `${sidebarEdges.left}px` : '0px';
-    header.style.right = sidebarEdges.right > 0 ? `${sidebarEdges.right}px` : '0px';
+    header.style.left =
+      sidebarEdges.left > 0
+        ? `max(${sidebarEdges.left}px, calc(env(safe-area-inset-left, 0px) + ${Math.max(0, sidebarEdges.left - 12)}px))`
+        : '0px';
+    header.style.right =
+      sidebarEdges.right > 0
+        ? `max(${sidebarEdges.right}px, calc(env(safe-area-inset-right, 0px) + ${Math.max(0, sidebarEdges.right - 12)}px))`
+        : '0px';
 
     const tint = resolveCssColor(colors.tint);
     const fg = resolveCssColor(colors.foreground);
