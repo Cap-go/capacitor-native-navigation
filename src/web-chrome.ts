@@ -530,7 +530,7 @@ export class WebChromeRenderer {
         flex: 1;
         display: flex;
         flex-direction: column;
-        justify-content: center;
+        justify-content: flex-start;
         gap: 4px;
         min-height: 0;
         overflow-y: auto;
@@ -543,9 +543,16 @@ export class WebChromeRenderer {
         pointer-events: auto;
       }
       #${WEB_TABBAR_ID}.shape-sidebar .cap-nn-tab-item {
+        flex: 0 0 auto;
         min-height: 52px;
         padding: 6px 4px;
         border-radius: 16px;
+      }
+      #${WEB_TABBAR_ID}.shape-sidebar .cap-nn-tab-item:first-child {
+        margin-top: auto;
+      }
+      #${WEB_TABBAR_ID}.shape-sidebar .cap-nn-tab-item:last-child {
+        margin-bottom: auto;
       }
       #${WEB_TABBAR_ID}.shape-curve {
         left: 0;
