@@ -658,17 +658,66 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     });
   }
 
+  private readSafeAreaInsets(): { top: number; right: number; bottom: number; left: number } {
+    if (
+      typeof document === 'undefined' ||
+      typeof window === 'undefined' ||
+      typeof window.getComputedStyle !== 'function' ||
+      !document.body
+    ) {
+      return { top: 0, right: 0, bottom: 0, left: 0 };
+    }
+    const probe = document.createElement('div');
+    probe.style.position = 'fixed';
+    probe.style.visibility = 'hidden';
+    probe.style.pointerEvents = 'none';
+    probe.style.paddingTop = 'env(safe-area-inset-top, 0px)';
+    probe.style.paddingRight = 'env(safe-area-inset-right, 0px)';
+    probe.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+    probe.style.paddingLeft = 'env(safe-area-inset-left, 0px)';
+    document.body.append(probe);
+    const computed = window.getComputedStyle(probe);
+    const parse = (val: string) => {
+      const n = Number.parseFloat(val);
+      return Number.isFinite(n) && n > 0 ? Math.ceil(n) : 0;
+    };
+    const result = {
+      top: parse(computed.paddingTop),
+      right: parse(computed.paddingRight),
+      bottom: parse(computed.paddingBottom),
+      left: parse(computed.paddingLeft),
+    };
+    probe.remove();
+    return result;
+  }
+
   private applyInsets(): NativeNavigationInsetsResult {
-    const navbarChromeHeight = this.currentNavbarChromeHeight();
-    const tabbarEdges = this.currentTabbarEdges();
+    const baseTop = this.currentNavbarChromeHeight();
+    const baseEdges = this.currentTabbarEdges();
+    const webNavbar = this.isWebNavbarEnabled();
+    const webTabbar = this.isWebTabbarEnabled();
+    const safeArea = webNavbar || webTabbar ? this.readSafeAreaInsets() : { top: 0, right: 0, bottom: 0, left: 0 };
+
+    const top = baseTop > 0 && webNavbar ? baseTop + safeArea.top : baseTop;
+    const bottom = baseEdges.bottom > 0 && webTabbar ? baseEdges.bottom + safeArea.bottom : baseEdges.bottom;
+    const left =
+      baseEdges.left > 0 && webTabbar
+        ? Math.max(baseEdges.left, safeArea.left + Math.max(0, baseEdges.left - 12))
+        : baseEdges.left;
+    const right =
+      baseEdges.right > 0 && webTabbar
+        ? Math.max(baseEdges.right, safeArea.right + Math.max(0, baseEdges.right - 12))
+        : baseEdges.right;
+    const tabbarThickness = left || right || bottom;
+
     const insets: NativeNavigationInsets = {
-      top: navbarChromeHeight,
-      right: tabbarEdges.right,
-      bottom: tabbarEdges.bottom,
-      left: tabbarEdges.left,
-      navbarHeight: navbarChromeHeight,
-      tabbarHeight: tabbarEdges.cross || tabbarEdges.bottom,
-      systemTabbarHeight: tabbarEdges.cross || tabbarEdges.bottom,
+      top,
+      right,
+      bottom,
+      left,
+      navbarHeight: top,
+      tabbarHeight: tabbarThickness,
+      systemTabbarHeight: tabbarThickness,
       verticalBarEdge: null,
       reservedRegions: [],
       hinge: null,
@@ -676,21 +725,28 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
 
     if (this.config.contentInsetMode !== 'none' && typeof document !== 'undefined') {
       const root = document.documentElement;
+      const topCss = baseTop > 0 && webNavbar ? `calc(env(safe-area-inset-top, 0px) + ${baseTop}px)` : `${baseTop}px`;
+      const bottomCss =
+        baseEdges.bottom > 0 && webTabbar
+          ? `calc(env(safe-area-inset-bottom, 0px) + ${baseEdges.bottom}px)`
+          : `${baseEdges.bottom}px`;
       const rightCss =
-        insets.right > 0 && this.isWebTabbarEnabled()
-          ? `max(${insets.right}px, calc(env(safe-area-inset-right, 0px) + ${Math.max(0, insets.right - 12)}px))`
-          : `${insets.right}px`;
+        baseEdges.right > 0 && webTabbar
+          ? `max(${baseEdges.right}px, calc(env(safe-area-inset-right, 0px) + ${Math.max(0, baseEdges.right - 12)}px))`
+          : `${baseEdges.right}px`;
       const leftCss =
-        insets.left > 0 && this.isWebTabbarEnabled()
-          ? `max(${insets.left}px, calc(env(safe-area-inset-left, 0px) + ${Math.max(0, insets.left - 12)}px))`
-          : `${insets.left}px`;
-      root.style.setProperty('--cap-native-navigation-top', `${insets.top}px`);
+        baseEdges.left > 0 && webTabbar
+          ? `max(${baseEdges.left}px, calc(env(safe-area-inset-left, 0px) + ${Math.max(0, baseEdges.left - 12)}px))`
+          : `${baseEdges.left}px`;
+      const tabbarCss = baseEdges.left > 0 ? leftCss : baseEdges.right > 0 ? rightCss : bottomCss;
+
+      root.style.setProperty('--cap-native-navigation-top', topCss);
       root.style.setProperty('--cap-native-navigation-right', rightCss);
-      root.style.setProperty('--cap-native-navigation-bottom', `${insets.bottom}px`);
+      root.style.setProperty('--cap-native-navigation-bottom', bottomCss);
       root.style.setProperty('--cap-native-navigation-left', leftCss);
-      root.style.setProperty('--cap-native-navbar-height', `${insets.navbarHeight}px`);
-      root.style.setProperty('--cap-native-tabbar-height', `${insets.tabbarHeight}px`);
-      root.style.setProperty('--cap-native-system-tabbar-height', `${insets.systemTabbarHeight}px`);
+      root.style.setProperty('--cap-native-navbar-height', topCss);
+      root.style.setProperty('--cap-native-tabbar-height', tabbarCss);
+      root.style.setProperty('--cap-native-system-tabbar-height', tabbarCss);
       root.style.setProperty('--cap-native-navigation-vertical-bar-edge', insets.verticalBarEdge ?? '');
       root.style.setProperty('--cap-native-navigation-division-x', '0px');
       root.style.setProperty('--cap-native-navigation-division-width', '0px');
@@ -701,7 +757,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       }
     }
 
-    this.syncWebChrome(tabbarEdges, navbarChromeHeight);
+    this.syncWebChrome(baseEdges, baseTop);
     const event = { insets };
     this.notifyListeners('safeAreaChanged', event);
     this.dispatchWindowEvent('safeAreaChanged', event);

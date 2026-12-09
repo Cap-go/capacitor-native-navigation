@@ -513,6 +513,9 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     // Disabled selected tab must not steal tabIndex=0 from enabled tabs
     expect(floating.querySelector('[data-tab-id="home"]').tabIndex).toBe(-1);
     expect(floating.querySelector('[data-tab-id="search"]').tabIndex).toBe(0);
+    expect(env.doc.documentElement.style.getPropertyValue('--cap-native-navigation-bottom')).toBe(
+      'calc(env(safe-area-inset-bottom, 0px) + 74px)',
+    );
 
     // Curve shape with icons: false shows fallback label inside center button
     await plugin.setTabbar({
