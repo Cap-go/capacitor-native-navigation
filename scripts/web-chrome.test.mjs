@@ -307,9 +307,15 @@ function installMockDom() {
         script.textContent = 'alert(1)';
         root.append(script);
       }
+      if (markup.includes('<linearGradient')) {
+        const grad = new MockElement('linearGradient', doc);
+        grad.setAttribute('id', 'a');
+        root.append(grad);
+      }
       if (markup.includes('<path')) {
         const path = new MockElement('path', doc);
         path.setAttribute('d', 'M3 3h18');
+        if (markup.includes('fill="url(#a)"')) path.setAttribute('fill', 'url(#a)');
         path.setAttribute('onclick', 'evil()');
         root.append(path);
       }
@@ -406,16 +412,24 @@ describe('web-chrome pure helpers', () => {
     expect(formatBadgeValue(undefined)).toBeNull();
   });
 
-  it('sanitizes inline SVG markup by stripping scripts and event attributes', () => {
+  it('sanitizes inline SVG markup by stripping scripts/events and namespacing internal IDs', () => {
     env = installMockDom();
-    const safe = sanitizeSvgMarkup(
-      '<svg viewBox="0 0 24 24" onload="alert(1)"><script>alert(1)</script><path d="M3 3h18" onclick="evil()"/></svg>',
-    );
-    expect(safe).not.toBeNull();
-    expect(safe.getAttribute('viewBox')).toBe('0 0 24 24');
-    expect(safe.getAttribute('onload')).toBeNull();
-    expect(safe.children.map((c) => c.localName)).toEqual(['path']);
-    expect(safe.children[0].getAttribute('onclick')).toBeNull();
+    const markup =
+      '<svg viewBox="0 0 24 24" onload="alert(1)"><script>alert(1)</script><linearGradient id="a"/><path d="M3 3h18" fill="url(#a)" onclick="evil()"/></svg>';
+    const first = sanitizeSvgMarkup(markup);
+    const second = sanitizeSvgMarkup(markup);
+    expect(first).not.toBeNull();
+    expect(first.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(first.getAttribute('onload')).toBeNull();
+    expect(first.children.map((c) => c.localName)).toEqual(['lineargradient', 'path']);
+    expect(first.children[1].getAttribute('onclick')).toBeNull();
+
+    const firstId = first.children[0].getAttribute('id');
+    const secondId = second.children[0].getAttribute('id');
+    expect(firstId).not.toBe('a');
+    expect(firstId).not.toBe(secondId);
+    expect(first.children[1].getAttribute('fill')).toBe(`url(#${firstId})`);
+    expect(second.children[1].getAttribute('fill')).toBe(`url(#${secondId})`);
   });
 });
 

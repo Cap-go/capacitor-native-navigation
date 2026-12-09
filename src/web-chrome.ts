@@ -99,7 +99,9 @@ const SAFE_COLOR_FN_RE = /^(rgba?|hsla?)\(\s*[0-9.%,\s/+-]+\)$/i;
 const SAFE_NAMED_COLOR_RE = /^[a-z]{3,24}$/i;
 const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const SAFE_IMG_DATA_RE = /^data:image\/(png|jpeg|jpg|webp|gif|avif);/i;
-const LOCAL_URL_REF_RE = /^url\(#[-_a-zA-Z0-9]+\)$/;
+const LOCAL_URL_REF_RE = /^url\(#([-_a-zA-Z0-9]+)\)$/;
+
+let svgInstanceCounter = 0;
 
 export function resolveCssColor(value?: string): string | undefined {
   if (!value) {
@@ -174,7 +176,7 @@ function isSafeImageSrc(src: string): boolean {
   return !/^[a-z][a-z0-9+.-]*:/i.test(trimmed);
 }
 
-function cloneSafeSvgNode(source: Element): Element | null {
+function cloneSafeSvgNode(source: Element, idPrefix: string): Element | null {
   const tag = source.localName.toLowerCase();
   if (!ALLOWED_SVG_TAGS.has(tag)) {
     return null;
@@ -196,20 +198,27 @@ function cloneSafeSvgNode(source: Element): Element | null {
     if (!canonical) {
       continue;
     }
-    const value = attr.value.trim();
+    let value = attr.value.trim();
     if (!value) {
       continue;
     }
-    if ((key === 'clip-path' || key === 'mask' || key === 'fill' || key === 'stroke') && value.includes('url(')) {
-      if (!LOCAL_URL_REF_RE.test(value)) {
+    if (key === 'id') {
+      value = `${idPrefix}${value}`;
+    } else if (
+      (key === 'clip-path' || key === 'mask' || key === 'fill' || key === 'stroke') &&
+      value.includes('url(')
+    ) {
+      const refMatch = LOCAL_URL_REF_RE.exec(value);
+      if (!refMatch) {
         continue;
       }
+      value = `url(#${idPrefix}${refMatch[1]})`;
     }
     target.setAttribute(canonical, value);
   }
 
   for (const child of Array.from(source.children)) {
-    const safeChild = cloneSafeSvgNode(child);
+    const safeChild = cloneSafeSvgNode(child, idPrefix);
     if (safeChild) {
       target.append(safeChild);
     }
@@ -234,7 +243,8 @@ export function sanitizeSvgMarkup(markup: string): SVGElement | null {
     if (!root || root.localName.toLowerCase() !== 'svg') {
       return null;
     }
-    const safeRoot = cloneSafeSvgNode(root);
+    const idPrefix = `cap-nn-svg-${++svgInstanceCounter}-`;
+    const safeRoot = cloneSafeSvgNode(root, idPrefix);
     if (!safeRoot) {
       return null;
     }
