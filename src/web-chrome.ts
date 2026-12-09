@@ -1158,8 +1158,10 @@ export class WebChromeRenderer {
 
     nav.style.setProperty('--cap-nn-tab-count', String(Math.max(1, capsuleEntries.length)));
     if (isCurve && centerIndex >= 0 && capsuleEntries.length > 0) {
-      const centerPct = ((centerIndex + 0.5) / capsuleEntries.length) * 100;
-      nav.style.setProperty('--cap-nn-center-x', `${centerPct}%`);
+      const centerRatio = this.isRtlElement(nav)
+        ? (capsuleEntries.length - 0.5 - centerIndex) / capsuleEntries.length
+        : (centerIndex + 0.5) / capsuleEntries.length;
+      nav.style.setProperty('--cap-nn-center-x', `calc(10px + (100% - 20px) * ${centerRatio})`);
     }
 
     const defaultIconSize = barHeight < 56 ? 20 : 22;

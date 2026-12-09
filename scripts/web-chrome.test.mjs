@@ -517,19 +517,22 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
       'calc(env(safe-area-inset-bottom, 0px) + 74px)',
     );
 
-    // Curve shape with icons: false shows fallback label inside center button
+    // Curve shape with icons: false shows fallback label inside center button and mirrors cradle in RTL
     await plugin.setTabbar({
       selectedId: 'home',
       icons: false,
+      layoutDirection: 'rtl',
       style: { shape: 'curve', centerItemId: 'capture' },
       tabs: [
         { id: 'home', title: 'Home' },
+        { id: 'activity', title: 'Activity' },
         { id: 'capture', title: 'Capture' },
         { id: 'profile', title: 'Profile' },
       ],
     });
     const curve = env.doc.getElementById(WEB_TABBAR_ID);
     expect(curve.classList.contains('shape-curve')).toBe(true);
+    expect(curve.style.getPropertyValue('--cap-nn-center-x')).toBe('calc(10px + (100% - 20px) * 0.375)');
     const centerBtn = curve.querySelector('.is-center');
     expect(centerBtn?.dataset.tabId).toBe('capture');
     expect(centerBtn?.querySelector('.cap-nn-tab-label')?.textContent).toBe('Capture');
