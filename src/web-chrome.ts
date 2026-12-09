@@ -18,6 +18,8 @@ export const WEB_TABBAR_STYLE_ID = 'cap-native-navigation-tabbar-style';
 export const WEB_EDGE_BLUR_ID = 'cap-native-navigation-edge-blur';
 export const WEB_SEARCH_ID = 'cap-native-navigation-search';
 export const WEB_SEARCH_STYLE_ID = 'cap-native-navigation-search-style';
+export const LARGE_TITLE_ROW_HEIGHT = 48;
+export const LARGE_TITLE_WITH_SUBTITLE_ROW_HEIGHT = 56;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -446,6 +448,9 @@ export class WebChromeRenderer {
         transform: translateY(12px);
         pointer-events: none;
       }
+      #${WEB_TABBAR_ID}.is-hiding * {
+        pointer-events: none !important;
+      }
       #${WEB_TABBAR_ID}.shape-floating {
         left: 0;
         right: 0;
@@ -653,7 +658,7 @@ export class WebChromeRenderer {
       #${WEB_TABBAR_ID} .cap-nn-tab-item.is-center {
         width: var(--cap-nn-center-diameter);
         height: var(--cap-nn-center-diameter);
-        padding: 0;
+        padding: 4px;
         border-radius: 50%;
         justify-self: center;
         align-self: start;
@@ -662,6 +667,10 @@ export class WebChromeRenderer {
         color: var(--cap-nn-center-fg);
         box-shadow: 0 8px 20px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.28);
       }
+      #${WEB_TABBAR_ID} .cap-nn-tab-item.is-center .cap-nn-tab-label {
+        color: var(--cap-nn-center-fg);
+        font-size: 10px;
+      }
       #${WEB_TABBAR_ID} .cap-nn-icon-wrap {
         position: relative;
         display: inline-flex;
@@ -669,17 +678,14 @@ export class WebChromeRenderer {
         justify-content: center;
         flex: 0 0 auto;
       }
-      #${WEB_TABBAR_ID} .cap-nn-icon,
-      #${WEB_NAVBAR_ID} .cap-nn-icon {
+      #${WEB_TABBAR_ID} .cap-nn-icon {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         line-height: 0;
       }
       #${WEB_TABBAR_ID} .cap-nn-icon svg,
-      #${WEB_TABBAR_ID} .cap-nn-icon img,
-      #${WEB_NAVBAR_ID} .cap-nn-icon svg,
-      #${WEB_NAVBAR_ID} .cap-nn-icon img {
+      #${WEB_TABBAR_ID} .cap-nn-icon img {
         width: 100%;
         height: 100%;
         object-fit: contain;
@@ -856,12 +862,29 @@ export class WebChromeRenderer {
         padding-inline: 12px;
         border-radius: 999px;
       }
+      #${WEB_NAVBAR_ID} .cap-nn-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 0;
+        flex: 0 0 auto;
+      }
+      #${WEB_NAVBAR_ID} .cap-nn-icon svg,
+      #${WEB_NAVBAR_ID} .cap-nn-icon img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
       #${WEB_NAVBAR_ID} .cap-nn-nav-large {
         display: flex;
         flex-direction: column;
         justify-content: center;
-        min-height: 48px;
-        padding: 2px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+        height: ${LARGE_TITLE_ROW_HEIGHT}px;
+        padding: 2px max(16px, env(safe-area-inset-right, 0px)) 6px max(16px, env(safe-area-inset-left, 0px));
+      }
+      #${WEB_NAVBAR_ID} .cap-nn-nav-large.has-subtitle {
+        height: ${LARGE_TITLE_WITH_SUBTITLE_ROW_HEIGHT}px;
       }
       #${WEB_NAVBAR_ID} .cap-nn-nav-large-title {
         margin: 0;
@@ -1009,6 +1032,7 @@ export class WebChromeRenderer {
       this.clearTabbarHideTimer();
       if (tabbar.animated) {
         existing.classList.add('is-hiding');
+        this.setInert(existing, true);
         this.tabbarHideTimer = setTimeout(() => {
           this.tabbarHideTimer = null;
           document.getElementById(WEB_TABBAR_ID)?.remove();
@@ -1037,6 +1061,10 @@ export class WebChromeRenderer {
       document.body.append(nav);
     }
 
+    const activeEl = document.activeElement as HTMLElement | null;
+    const focusedTabId = activeEl && nav.contains(activeEl) ? (activeEl.dataset?.tabId ?? null) : null;
+
+    this.setInert(nav, false);
     nav.className = shapeClass;
     nav.classList.toggle('is-compact', !isSidebar && !isCurve && barHeight < 56);
     nav.classList.toggle('is-minimized', !isSidebar && !isCurve && minimized);
@@ -1151,7 +1179,7 @@ export class WebChromeRenderer {
       button.dataset.tabId = tab.id;
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', selected ? 'true' : 'false');
-      button.tabIndex = selected ? 0 : -1;
+      button.tabIndex = selected && enabled ? 0 : -1;
 
       const badgeTextValue = formatBadgeValue(tab.badge);
       const accessibleTitle = tab.title || tab.id;
@@ -1183,7 +1211,7 @@ export class WebChromeRenderer {
       }
 
       const showLabel =
-        !opts.isCenter &&
+        (!opts.isCenter || !iconElement) &&
         (!opts.isDetached || !iconElement) &&
         shouldShowTabLabel(tabbar, selected, !isSidebar && !isCurve && minimized, Boolean(iconElement));
 
@@ -1226,10 +1254,10 @@ export class WebChromeRenderer {
       track.append(buildTabButton(trailingEntry, { isCenter: false, isDetached: true }));
     }
 
-    // Ensure at least one enabled button is keyboard focusable when no selectedId matches.
-    if (renderedButtons.length > 0 && !renderedButtons.some((btn) => btn.tabIndex === 0)) {
-      const firstEnabled = renderedButtons.find((btn) => !btn.disabled) ?? renderedButtons[0];
-      firstEnabled.tabIndex = 0;
+    // Ensure at least one enabled button is keyboard focusable when the selected tab is disabled or absent.
+    const enabledRenderedButtons = renderedButtons.filter((btn) => !btn.disabled);
+    if (enabledRenderedButtons.length > 0 && !enabledRenderedButtons.some((btn) => btn.tabIndex === 0)) {
+      enabledRenderedButtons[0].tabIndex = 0;
     }
 
     // Roving keyboard navigation across tabs.
@@ -1263,6 +1291,20 @@ export class WebChromeRenderer {
     track.addEventListener('keydown', navKeyHandler);
 
     nav.replaceChildren(track);
+
+    // Preserve keyboard focus inside the tablist when a tab rerenders.
+    if (focusedTabId) {
+      const restored =
+        enabledRenderedButtons.find((btn) => btn.dataset.tabId === focusedTabId) ??
+        enabledRenderedButtons.find((btn) => btn.tabIndex === 0) ??
+        null;
+      if (restored) {
+        enabledRenderedButtons.forEach((btn) => {
+          btn.tabIndex = btn === restored ? 0 : -1;
+        });
+        restored.focus({ preventScroll: true });
+      }
+    }
 
     // Optional progressive edge blur behind bottom tabbars.
     if (tabbar.edgeBlur && !isSidebar) {
@@ -1315,6 +1357,7 @@ export class WebChromeRenderer {
     }
 
     header.classList.toggle('is-collapsed', collapsed);
+    this.setInert(header, collapsed);
     header.style.left = sidebarEdges.left > 0 ? `${sidebarEdges.left}px` : '0px';
     header.style.right = sidebarEdges.right > 0 ? `${sidebarEdges.right}px` : '0px';
 
@@ -1332,7 +1375,23 @@ export class WebChromeRenderer {
     this.setCssVar(header, '--cap-nn-nav-bg', resolvedBg);
     header.style.setProperty('--cap-nn-nav-blur', `${blurRadius}px`);
 
-    const fragment = document.createDocumentFragment();
+    // Persistent top, search, and segments slots keep a live search form connected during updates.
+    let topRegion = header.querySelector('.cap-nn-nav-top-region') as HTMLElement | null;
+    let searchSlot = header.querySelector('.cap-nn-nav-search-slot') as HTMLElement | null;
+    let segmentsRegion = header.querySelector('.cap-nn-nav-segments-region') as HTMLElement | null;
+
+    if (!topRegion) {
+      topRegion = document.createElement('div');
+      topRegion.className = 'cap-nn-nav-top-region';
+      header.append(topRegion);
+    }
+    if (!segmentsRegion) {
+      segmentsRegion = document.createElement('div');
+      segmentsRegion.className = 'cap-nn-nav-segments-region';
+      header.append(segmentsRegion);
+    }
+
+    const topNodes: HTMLElement[] = [];
 
     // Main 44px bar row
     const bar = document.createElement('div');
@@ -1435,12 +1494,12 @@ export class WebChromeRenderer {
     }
 
     bar.append(leading, center, trailing);
-    fragment.append(bar);
+    topNodes.push(bar);
 
     // Optional large title row
     if (useLargeTitle && navbar.title) {
       const largeRow = document.createElement('div');
-      largeRow.className = 'cap-nn-nav-large';
+      largeRow.className = navbar.subtitle ? 'cap-nn-nav-large has-subtitle' : 'cap-nn-nav-large';
       const heading = document.createElement('div');
       heading.className = 'cap-nn-nav-large-title';
       heading.textContent = navbar.title;
@@ -1451,15 +1510,45 @@ export class WebChromeRenderer {
         subtitleEl.textContent = navbar.subtitle;
         largeRow.append(subtitleEl);
       }
-      fragment.append(largeRow);
+      topNodes.push(largeRow);
     }
 
-    // Optional search row (reuses the live <form> element to preserve focus/caret)
+    topRegion.replaceChildren(...topNodes);
+
+    // Optional search row: keep existing connected slot untouched so typing never blurs the input.
     if (searchElement) {
-      const searchSlot = document.createElement('div');
-      searchSlot.className = 'cap-nn-nav-search-slot';
-      searchSlot.append(searchElement);
-      fragment.append(searchSlot);
+      const activeSearchInput =
+        document.activeElement && searchElement.contains(document.activeElement)
+          ? (document.activeElement as HTMLInputElement)
+          : null;
+      const selStart = activeSearchInput?.selectionStart ?? null;
+      const selEnd = activeSearchInput?.selectionEnd ?? null;
+
+      if (!searchSlot) {
+        searchSlot = document.createElement('div');
+        searchSlot.className = 'cap-nn-nav-search-slot';
+        if (typeof header.insertBefore === 'function') {
+          header.insertBefore(searchSlot, segmentsRegion);
+        } else {
+          header.append(searchSlot);
+        }
+      }
+      if (searchElement.parentElement !== searchSlot) {
+        searchSlot.replaceChildren(searchElement);
+      }
+
+      if (activeSearchInput && document.activeElement !== activeSearchInput && !collapsed) {
+        activeSearchInput.focus({ preventScroll: true });
+        if (selStart !== null && selEnd !== null) {
+          try {
+            activeSearchInput.setSelectionRange(selStart, selEnd);
+          } catch {
+            // Input types like search may restrict selection range in some engines.
+          }
+        }
+      }
+    } else if (searchSlot) {
+      searchSlot.remove();
     }
 
     // Optional segment rows
@@ -1520,28 +1609,20 @@ export class WebChromeRenderer {
         row.append(groupEl);
         segmentsContainer.append(row);
       }
-      fragment.append(segmentsContainer);
+      segmentsRegion.replaceChildren(segmentsContainer);
+    } else {
+      segmentsRegion.replaceChildren();
     }
+  }
 
-    // Preserve active focus inside the search field if it's currently focused.
-    const activeSearchInput =
-      searchElement && document.activeElement && searchElement.contains(document.activeElement)
-        ? (document.activeElement as HTMLInputElement)
-        : null;
-    const selStart = activeSearchInput?.selectionStart ?? null;
-    const selEnd = activeSearchInput?.selectionEnd ?? null;
-
-    header.replaceChildren(fragment);
-
-    if (activeSearchInput && document.activeElement !== activeSearchInput) {
-      activeSearchInput.focus({ preventScroll: true });
-      if (selStart !== null && selEnd !== null) {
-        try {
-          activeSearchInput.setSelectionRange(selStart, selEnd);
-        } catch {
-          // Input types like search may restrict selection range in some engines.
-        }
-      }
+  private setInert(element: HTMLElement, inert: boolean): void {
+    (element as HTMLElement & { inert?: boolean }).inert = inert;
+    if (inert) {
+      element.setAttribute('inert', '');
+      element.setAttribute('aria-hidden', 'true');
+    } else {
+      element.removeAttribute('inert');
+      element.removeAttribute('aria-hidden');
     }
   }
 

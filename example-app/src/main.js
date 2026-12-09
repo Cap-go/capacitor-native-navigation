@@ -1530,7 +1530,7 @@ NativeNavigation.addListener('navbarSegmentSelect', async (event) => {
 });
 
 NativeNavigation.addListener('tabSelect', async (event) => {
-  if (event.id === activeTab && route !== 'detail') {
+  if (event.id === activeTab && route === event.id) {
     return;
   }
   activeTab = event.id;

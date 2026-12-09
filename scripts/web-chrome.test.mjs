@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import {
   WEB_EDGE_BLUR_ID,
   WEB_NAVBAR_ID,
+  WEB_NAVBAR_STYLE_ID,
   WEB_SEARCH_ID,
   WEB_TABBAR_ID,
   applySurfaceAlpha,
@@ -10,8 +11,8 @@ import {
   resolveCssColor,
   resolveVisibleTabs,
   sanitizeSvgMarkup,
-} from '../dist/esm/web-chrome.js';
-import { NativeNavigationWeb } from '../dist/esm/web.js';
+} from '../src/web-chrome.ts';
+import { NativeNavigationWeb } from '../src/web.ts';
 
 class MockStyle {
   constructor() {
@@ -77,12 +78,23 @@ class MockElement {
     this.listeners = new Map();
     this.textContent = '';
     this.disabled = false;
+    this.inert = false;
     this.tabIndex = 0;
     this.value = '';
     this.placeholder = '';
     this.type = '';
     this.src = '';
     this.alt = '';
+    this.selectionStart = null;
+    this.selectionEnd = null;
+  }
+
+  get isConnected() {
+    let cur = this;
+    while (cur.parentElement) {
+      cur = cur.parentElement;
+    }
+    return cur === this.ownerDocument.documentElement;
   }
 
   setAttribute(name, value) {
@@ -118,9 +130,23 @@ class MockElement {
     }
   }
 
+  insertBefore(node, referenceNode) {
+    if (node.parentElement) {
+      node.remove();
+    }
+    node.parentElement = this;
+    const idx = referenceNode ? this.children.indexOf(referenceNode) : -1;
+    if (idx < 0) {
+      this.children.push(node);
+    } else {
+      this.children.splice(idx, 0, node);
+    }
+    return node;
+  }
+
   replaceChildren(...nodes) {
-    for (const child of this.children) {
-      child.parentElement = null;
+    for (const child of [...this.children]) {
+      child.remove();
     }
     this.children = [];
     this.append(...nodes);
@@ -128,8 +154,22 @@ class MockElement {
 
   remove() {
     if (!this.parentElement) return;
+    const active = this.ownerDocument.activeElement;
+    if (active && this.contains(active)) {
+      this.ownerDocument.activeElement = null;
+    }
     this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
     this.parentElement = null;
+  }
+
+  focus() {
+    if (this.disabled || this.inert || !this.isConnected) return;
+    this.ownerDocument.activeElement = this;
+  }
+
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
   }
 
   addEventListener(type, listener) {
@@ -147,7 +187,7 @@ class MockElement {
   }
 
   click() {
-    if (this.disabled) return;
+    if (this.disabled || this.inert) return;
     for (const fn of this.listeners.get('click') ?? []) {
       fn({ target: this, preventDefault() {} });
     }
@@ -249,7 +289,6 @@ function installMockDom() {
     }
   }
 
-  // Minimal DOMParser for SVG sanitization tests
   class MockDOMParser {
     parseFromString(markup) {
       const root = new MockElement('svg', doc);
@@ -361,7 +400,9 @@ describe('web-chrome pure helpers', () => {
 
   it('sanitizes inline SVG markup by stripping scripts and event attributes', () => {
     env = installMockDom();
-    const safe = sanitizeSvgMarkup('<svg viewBox="0 0 24 24" onload="alert(1)"><script>alert(1)</script><path d="M3 3h18" onclick="evil()"/></svg>');
+    const safe = sanitizeSvgMarkup(
+      '<svg viewBox="0 0 24 24" onload="alert(1)"><script>alert(1)</script><path d="M3 3h18" onclick="evil()"/></svg>',
+    );
     expect(safe).not.toBeNull();
     expect(safe.getAttribute('viewBox')).toBe('0 0 24 24');
     expect(safe.getAttribute('onload')).toBeNull();
@@ -391,13 +432,14 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     expect(env.doc.getElementById(WEB_TABBAR_ID)).toBeNull();
   });
 
-  it('mounts interactive tabbar when webChrome is enabled and emits tabSelect with sourceIndex', async () => {
+  it('respects per-bar opt-out and emits tabSelect with sourceIndex', async () => {
     env = installMockDom();
     const plugin = new NativeNavigationWeb();
     const selectedEvents = [];
     await plugin.addListener('tabSelect', (ev) => selectedEvents.push(ev));
 
     await plugin.configure({ enabled: true, webChrome: { navbar: false, tabbar: true } });
+    await plugin.setNavbar({ title: 'Home' });
     await plugin.setTabbar({
       selectedId: 'home',
       edgeBlur: true,
@@ -427,21 +469,23 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(tabs[1].getAttribute('aria-label')).toBe('Activity, 3');
 
-    // Click Activity tab (sourceIndex 2 because index 1 is hidden)
+    // Focus tab before clicking to verify focus survives tabbar rerender
+    tabs[1].focus();
     tabs[1].click();
     expect(selectedEvents).toEqual([{ id: 'activity', index: 2, title: 'Activity' }]);
 
-    // After click, Activity is selected
     const updatedActivity = env.doc.getElementById(WEB_TABBAR_ID).querySelector('[data-tab-id="activity"]');
     expect(updatedActivity.getAttribute('aria-selected')).toBe('true');
+    expect(env.doc.activeElement).toBe(updatedActivity);
 
-    // Hide tabbar removes both tabbar and edge blur
-    await plugin.setTabbar({ hidden: true });
+    // Omitting tabs clears the bar and drops opted-in bottom inset
+    const cleared = await plugin.setTabbar({ hidden: false });
+    expect(cleared.insets.bottom).toBe(0);
     expect(env.doc.getElementById(WEB_TABBAR_ID)).toBeNull();
     expect(env.doc.getElementById(WEB_EDGE_BLUR_ID)).toBeNull();
   });
 
-  it('supports detached trailing tab, curve shape, and sidebar rail placement', async () => {
+  it('supports detached trailing tab, curve fallback label, sidebar rail, disabled selected tab, and inert animated hide', async () => {
     env = installMockDom();
     const plugin = new NativeNavigationWeb();
     await plugin.configure({ webChrome: true });
@@ -450,7 +494,7 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
       selectedId: 'home',
       style: { shape: 'floating', alignment: 'start' },
       tabs: [
-        { id: 'home', title: 'Home' },
+        { id: 'home', title: 'Home', enabled: false },
         { id: 'search', title: 'Search', role: 'search' },
       ],
     });
@@ -458,9 +502,14 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     expect(floating.classList.contains('shape-floating')).toBe(true);
     expect(floating.classList.contains('align-start')).toBe(true);
     expect(floating.querySelector('.is-detached')).not.toBeNull();
+    // Disabled selected tab must not steal tabIndex=0 from enabled tabs
+    expect(floating.querySelector('[data-tab-id="home"]').tabIndex).toBe(-1);
+    expect(floating.querySelector('[data-tab-id="search"]').tabIndex).toBe(0);
 
+    // Curve shape with icons: false shows fallback label inside center button
     await plugin.setTabbar({
       selectedId: 'home',
+      icons: false,
       style: { shape: 'curve', centerItemId: 'capture' },
       tabs: [
         { id: 'home', title: 'Home' },
@@ -470,8 +519,16 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     });
     const curve = env.doc.getElementById(WEB_TABBAR_ID);
     expect(curve.classList.contains('shape-curve')).toBe(true);
-    expect(curve.querySelector('.is-center')?.dataset.tabId).toBe('capture');
+    const centerBtn = curve.querySelector('.is-center');
+    expect(centerBtn?.dataset.tabId).toBe('capture');
+    expect(centerBtn?.querySelector('.cap-nn-tab-label')?.textContent).toBe('Capture');
 
+    // Animated hide makes the tabbar inert immediately
+    await plugin.setTabbar({ hidden: true, animated: true });
+    expect(curve.inert).toBe(true);
+    expect(curve.getAttribute('aria-hidden')).toBe('true');
+
+    // Re-showing clears inert
     const sidebarRes = await plugin.setTabbar({
       selectedId: 'home',
       layoutDirection: 'rtl',
@@ -482,13 +539,14 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
       ],
     });
     const sidebar = env.doc.getElementById(WEB_TABBAR_ID);
+    expect(sidebar.inert).toBe(false);
     expect(sidebar.classList.contains('shape-sidebar')).toBe(true);
     expect(sidebar.getAttribute('dir')).toBe('rtl');
     expect(sidebarRes.insets.left).toBe(96);
     expect(sidebarRes.insets.bottom).toBe(0);
   });
 
-  it('mounts navbar with back button, items, search, and segments when webChrome is true', async () => {
+  it('installs navbar icon styles in navbar-only mode, keeps search input connected, includes subtitle in large inset, and ignores scroll on hidden navbar', async () => {
     env = installMockDom();
     const plugin = new NativeNavigationWeb();
     const backEvents = [];
@@ -498,10 +556,11 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     await plugin.addListener('navbarItemTap', (ev) => itemEvents.push(ev));
     await plugin.addListener('navbarSegmentSelect', (ev) => segmentEvents.push(ev));
 
-    await plugin.configure({ webChrome: true });
+    await plugin.configure({ webChrome: { navbar: true, tabbar: false } });
     const res = await plugin.setNavbar({
       title: 'Account',
       subtitle: 'Settings',
+      large: true,
       backButton: { visible: true, title: 'Back' },
       rightItems: [{ id: 'save', title: 'Save', dock: 'prominent' }],
       search: { placeholder: 'Filter' },
@@ -517,19 +576,79 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
       ],
     });
 
-    // 44 (bar) + 52 (search) + 44 (1 segment row) = 140
-    expect(res.insets.navbarHeight).toBe(140);
+    // 44 (bar) + 56 (large title + subtitle) + 52 (search) + 44 (1 segment row) = 196
+    expect(res.insets.navbarHeight).toBe(196);
+    const navbarStyle = env.doc.getElementById(WEB_NAVBAR_STYLE_ID);
+    expect(navbarStyle?.textContent).toContain(`#${WEB_NAVBAR_ID} .cap-nn-icon`);
+
     const navbar = env.doc.getElementById(WEB_NAVBAR_ID);
     expect(navbar).not.toBeNull();
-    expect(env.doc.getElementById(WEB_SEARCH_ID)).not.toBeNull();
+    const searchForm = env.doc.getElementById(WEB_SEARCH_ID);
+    const searchInput = searchForm.querySelector('input');
+    searchInput.focus();
+    expect(env.doc.activeElement).toBe(searchInput);
 
-    navbar.querySelector('.cap-nn-nav-back').click();
+    // Same-screen setNavbar keeps the live search form connected and focused
+    await plugin.setNavbar({
+      title: 'Account',
+      subtitle: 'Updated',
+      large: true,
+      search: { placeholder: 'Filter', text: 'abc' },
+      segments: [
+        {
+          id: 'scope',
+          selectedId: 'general',
+          items: [
+            { id: 'general', title: 'General' },
+            { id: 'billing', title: 'Billing' },
+          ],
+        },
+      ],
+    });
+    expect(env.doc.getElementById(WEB_SEARCH_ID)).toBe(searchForm);
+    expect(env.doc.activeElement).toBe(searchInput);
+
+    // Scroll collapse makes navbar inert; hiding navbar stops scroll samples from collapsing it
+    await plugin.setNavbar({
+      title: 'Scroll',
+      large: false,
+      subtitle: undefined,
+      search: { hidden: true },
+      segments: [],
+      scrollBehavior: 'both',
+    });
+    await plugin.reportNavbarScroll({ offsetY: 120, deltaY: 40 });
+    expect(env.doc.getElementById(WEB_NAVBAR_ID).inert).toBe(true);
+
+    await plugin.setNavbar({ title: 'Scroll', scrollBehavior: 'both', hidden: true, resetScrollCollapsed: true });
+    await plugin.reportNavbarScroll({ offsetY: 200, deltaY: 80 });
+    const reshown = await plugin.setNavbar({ title: 'Scroll', scrollBehavior: 'both', hidden: false });
+    expect(reshown.insets.navbarHeight).toBe(44);
+    expect(env.doc.getElementById(WEB_NAVBAR_ID).inert).toBe(false);
+
+    // Re-set with back button, item, and segment to verify events
+    await plugin.setNavbar({
+      title: 'Account',
+      backButton: { visible: true, title: 'Back' },
+      rightItems: [{ id: 'save', title: 'Save', dock: 'prominent' }],
+      segments: [
+        {
+          id: 'scope',
+          selectedId: 'general',
+          items: [
+            { id: 'general', title: 'General' },
+            { id: 'billing', title: 'Billing' },
+          ],
+        },
+      ],
+    });
+    env.doc.getElementById(WEB_NAVBAR_ID).querySelector('.cap-nn-nav-back').click();
     expect(backEvents).toEqual([{ source: 'navbar' }]);
 
-    navbar.querySelector('[data-nav-item-id="save"]').click();
+    env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-nav-item-id="save"]').click();
     expect(itemEvents).toEqual([{ id: 'save', title: 'Save', placement: 'right' }]);
 
-    navbar.querySelector('[data-segment-id="billing"]').click();
+    env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]').click();
     expect(segmentEvents).toEqual([{ groupId: 'scope', id: 'billing', index: 1 }]);
   });
 });

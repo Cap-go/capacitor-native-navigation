@@ -20,10 +20,16 @@ import type {
   PluginVersionResult,
 } from './definitions';
 import type { VisibleTabEntry } from './web-chrome';
-import { WEB_SEARCH_ID, WEB_SEARCH_STYLE_ID, WebChromeRenderer, resolveVisibleTabs } from './web-chrome';
+import {
+  LARGE_TITLE_ROW_HEIGHT,
+  LARGE_TITLE_WITH_SUBTITLE_ROW_HEIGHT,
+  WEB_SEARCH_ID,
+  WEB_SEARCH_STYLE_ID,
+  WebChromeRenderer,
+  resolveVisibleTabs,
+} from './web-chrome';
 
 const DEFAULT_NAVBAR_HEIGHT = 44;
-const LARGE_TITLE_ROW_HEIGHT = 48;
 const SEARCH_ROW_HEIGHT = 52;
 const SEGMENT_ROW_HEIGHT = 44;
 const DEFAULT_TABBAR_HEIGHT = 49;
@@ -111,6 +117,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
       ...this.tabbar,
       ...options,
       hidden: options.hidden ?? false,
+      tabs: options.tabs ?? [],
       colors: nextColors,
       style: nextStyle,
       glass: nextGlass,
@@ -196,7 +203,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     if (!this.isWebNavbarEnabled() || !this.navbar.large || !this.navbar.title) {
       return 0;
     }
-    return LARGE_TITLE_ROW_HEIGHT;
+    return this.navbar.subtitle ? LARGE_TITLE_WITH_SUBTITLE_ROW_HEIGHT : LARGE_TITLE_ROW_HEIGHT;
   }
 
   private segmentRowsHeight(): number {
@@ -522,7 +529,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
     let changed = false;
 
     const behavior = this.navbar.scrollBehavior ?? 'none';
-    if (behavior !== 'none') {
+    if (this.config.enabled !== false && this.navbar.hidden !== true && behavior !== 'none') {
       let nextCollapsed = this.navbarScrollCollapsed;
       if (atTop && nextCollapsed) {
         nextCollapsed = false;
@@ -575,9 +582,7 @@ export class NativeNavigationWeb extends WebPlugin implements NativeNavigationPl
 
   private currentTabbarEdges(): { left: number; right: number; bottom: number; cross: number } {
     const hasTabs =
-      !this.isWebTabbarEnabled() ||
-      this.tabbar.tabs === undefined ||
-      resolveVisibleTabs(this.tabbar.tabs, this.tabbar.selectedId).length > 0;
+      !this.isWebTabbarEnabled() || resolveVisibleTabs(this.tabbar.tabs, this.tabbar.selectedId).length > 0;
     const tabbarVisible = this.config.enabled !== false && this.tabbar.hidden !== true && hasTabs;
     return tabbarVisible ? this.tabbarEdges() : { left: 0, right: 0, bottom: 0, cross: 0 };
   }
