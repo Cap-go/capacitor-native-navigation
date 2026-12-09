@@ -193,6 +193,12 @@ class MockElement {
     }
   }
 
+  dispatchKeydown(key) {
+    for (const fn of this.listeners.get('keydown') ?? []) {
+      fn({ key, target: this, preventDefault() {} });
+    }
+  }
+
   contains(other) {
     if (other === this) return true;
     return this.children.some((child) => child.contains(other));
@@ -645,8 +651,16 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     env.doc.getElementById(WEB_NAVBAR_ID).querySelector('.cap-nn-nav-back').click();
     expect(backEvents).toEqual([{ source: 'navbar' }]);
 
-    env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-nav-item-id="save"]').click();
+    const saveBtn = env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-nav-item-id="save"]');
+    saveBtn.focus();
+    saveBtn.click();
     expect(itemEvents).toEqual([{ id: 'save', title: 'Save', placement: 'right' }]);
+
+    // Unrelated tabbar update preserves focus on navbar Save button
+    await plugin.setTabbar({ hidden: true });
+    expect(env.doc.activeElement).toBe(
+      env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-nav-item-id="save"]'),
+    );
 
     const billingSeg = env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]');
     billingSeg.focus();
@@ -655,5 +669,22 @@ describe('NativeNavigationWeb opt-in webChrome', () => {
     expect(env.doc.activeElement).toBe(
       env.doc.getElementById(WEB_NAVBAR_ID).querySelector('[data-segment-id="billing"]'),
     );
+
+    // Inherited document RTL direction flips horizontal tab keyboard navigation
+    env.doc.documentElement.setAttribute('dir', 'rtl');
+    await plugin.configure({ webChrome: true });
+    await plugin.setTabbar({
+      selectedId: 'home',
+      tabs: [
+        { id: 'home', title: 'Home' },
+        { id: 'settings', title: 'Settings' },
+      ],
+    });
+    const tabbarEl = env.doc.getElementById(WEB_TABBAR_ID);
+    const homeTab = tabbarEl.querySelector('[data-tab-id="home"]');
+    const settingsTab = tabbarEl.querySelector('[data-tab-id="settings"]');
+    homeTab.focus();
+    tabbarEl.querySelector('.cap-nn-tabbar-track').dispatchKeydown('ArrowLeft');
+    expect(env.doc.activeElement).toBe(settingsTab);
   });
 });

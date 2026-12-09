@@ -1262,8 +1262,9 @@ export class WebChromeRenderer {
 
     // Roving keyboard navigation across tabs.
     const navKeyHandler = (event: KeyboardEvent) => {
-      const prevKey = isSidebar ? 'ArrowUp' : nav?.getAttribute('dir') === 'rtl' ? 'ArrowRight' : 'ArrowLeft';
-      const nextKey = isSidebar ? 'ArrowDown' : nav?.getAttribute('dir') === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+      const isRtl = !isSidebar && this.isRtlElement(nav);
+      const prevKey = isSidebar ? 'ArrowUp' : isRtl ? 'ArrowRight' : 'ArrowLeft';
+      const nextKey = isSidebar ? 'ArrowDown' : isRtl ? 'ArrowLeft' : 'ArrowRight';
       if (event.key !== prevKey && event.key !== nextKey && event.key !== 'Home' && event.key !== 'End') {
         return;
       }
@@ -1392,6 +1393,19 @@ export class WebChromeRenderer {
     }
 
     const topNodes: HTMLElement[] = [];
+    const activeTopEl = document.activeElement as HTMLElement | null;
+    let focusedTopControl: { kind: 'back' } | { kind: 'item'; id: string; placement: string } | null = null;
+    if (activeTopEl && topRegion.contains(activeTopEl)) {
+      if (activeTopEl.classList.contains('cap-nn-nav-back')) {
+        focusedTopControl = { kind: 'back' };
+      } else if (activeTopEl.dataset?.navItemId) {
+        focusedTopControl = {
+          kind: 'item',
+          id: activeTopEl.dataset.navItemId,
+          placement: activeTopEl.dataset.navItemPlacement ?? '',
+        };
+      }
+    }
 
     // Main 44px bar row
     const bar = document.createElement('div');
@@ -1399,6 +1413,9 @@ export class WebChromeRenderer {
 
     const leading = document.createElement('div');
     leading.className = 'cap-nn-nav-leading';
+
+    let backButtonEl: HTMLButtonElement | null = null;
+    const renderedNavButtons: HTMLButtonElement[] = [];
 
     if (navbar.backButton?.visible) {
       const backBtn = document.createElement('button');
@@ -1427,6 +1444,7 @@ export class WebChromeRenderer {
         backBtn.append(textSpan);
       }
       backBtn.addEventListener('click', onBack);
+      backButtonEl = backBtn;
       leading.append(backBtn);
     }
 
@@ -1438,6 +1456,7 @@ export class WebChromeRenderer {
         btn.classList.add('is-prominent');
       }
       btn.dataset.navItemId = item.id;
+      btn.dataset.navItemPlacement = placement;
       const accessibleLabel = item.accessibilityLabel || item.title || item.id;
       btn.setAttribute('aria-label', accessibleLabel);
       const enabled = item.enabled !== false;
@@ -1464,6 +1483,7 @@ export class WebChromeRenderer {
         }
         onItemTap(item, placement);
       });
+      renderedNavButtons.push(btn);
       return btn;
     };
 
@@ -1514,6 +1534,18 @@ export class WebChromeRenderer {
     }
 
     topRegion.replaceChildren(...topNodes);
+
+    if (focusedTopControl && !collapsed) {
+      if (focusedTopControl.kind === 'back') {
+        backButtonEl?.focus({ preventScroll: true });
+      } else {
+        const { id, placement } = focusedTopControl;
+        const restored = renderedNavButtons.find(
+          (btn) => !btn.disabled && btn.dataset.navItemId === id && btn.dataset.navItemPlacement === placement,
+        );
+        restored?.focus({ preventScroll: true });
+      }
+    }
 
     // Optional search row: keep existing connected slot untouched so typing never blurs the input.
     if (searchElement) {
@@ -1634,6 +1666,20 @@ export class WebChromeRenderer {
     } else {
       segmentsRegion.replaceChildren();
     }
+  }
+
+  private isRtlElement(element: HTMLElement | null): boolean {
+    const attr = element?.getAttribute('dir')?.toLowerCase();
+    if (attr === 'rtl') {
+      return true;
+    }
+    if (attr === 'ltr') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && element) {
+      return window.getComputedStyle(element).direction === 'rtl';
+    }
+    return typeof document !== 'undefined' && document.documentElement.getAttribute('dir')?.toLowerCase() === 'rtl';
   }
 
   private setInert(element: HTMLElement, inert: boolean): void {
