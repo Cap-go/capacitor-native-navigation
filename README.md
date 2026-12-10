@@ -1,6 +1,6 @@
 # Capacitor Native Navigation Plugin: Liquid Glass Tab Bar and Navigation Bar
 
-Give your Capacitor app a native navigation bar and tab bar, with system Liquid Glass rendering on iOS, while your web framework keeps routing and page rendering.
+Give your Capacitor app a native navigation bar and tab bar, with system Liquid Glass rendering on iOS 26 and later, while your web framework keeps routing and page rendering.
 
 `@capgo/capacitor-native-navigation` is a Capacitor plugin for iOS and Android, with an opt-in DOM navbar and tab bar on the web, usable in Ionic and plain Capacitor apps.
 
