@@ -747,8 +747,6 @@ npx cap add android
 npx cap sync
 ```
 
-## API
-
 <!-- capgo-related-plugins:start -->
 ## Related Capgo Plugins
 
@@ -759,6 +757,8 @@ npx cap sync
 - [`@capgo/capacitor-sheets`](https://github.com/Cap-go/capacitor-sheets) ([docs](https://capgo.app/docs/plugins/sheets/)) — Pair native navigation bars/tabs (`capacitor-native-navigation`) with swipeable bottom sheets & drawers (`capacitor-sheets`).
 
 <!-- capgo-related-plugins:end -->
+
+## API
 
 <docgen-index>
 
