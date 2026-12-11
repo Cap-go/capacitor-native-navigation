@@ -1,4 +1,8 @@
-# @capgo/capacitor-native-navigation
+# Capacitor Native Navigation Plugin: Liquid Glass Tab Bar and Navigation Bar
+
+Give your Capacitor app a native navigation bar and tab bar, with system Liquid Glass rendering on iOS 26 and later, while your web framework keeps routing and page rendering.
+
+`@capgo/capacitor-native-navigation` is a Capacitor plugin for iOS and Android, with an opt-in DOM navbar and tab bar on the web, usable in Ionic and plain Capacitor apps.
 
 <a href="https://capgo.app/?ref=plugin_native_navigation">
   <img
@@ -15,7 +19,7 @@
   <h2>
     <a href="https://capgo.app/register/?ref=plugin_native_navigation">➡️ Get started for free</a>
   </h2>
-  <p>14-day unlimited free trial. No credit card required</p>
+  <p>14-day free trial. No credit card required</p>
 </div>
 
 > 🤖 **Building with an AI coding agent?** Install [Capgo skills](https://capgo.app/skills/?ref=plugin_native_navigation) so Claude Code, Codex, Cursor, Copilot, or Gemini CLI know how to install and use `@capgo/capacitor-native-navigation` in your Capacitor app: `npx skills add Cap-go/capgo-skills`. Then ask your agent: _"Add @capgo/capacitor-native-navigation to my Capacitor app and wire it up."_ [Agent setup guides](https://capgo.app/agents/?ref=plugin_native_navigation) · [Hosted MCP](https://capgo.app/docs/ai/mcp/?ref=plugin_native_navigation)
@@ -244,7 +248,13 @@ A popover that stays clear of the bars can leave them up. Hide the navbar for a 
 
 Keep the modal in this WebView. The overlay is page state, and the router stays in charge of it.
 
-## Compatibility
+## Documentation
+
+Read the full [Capacitor Native Navigation plugin documentation](https://capgo.app/docs/plugins/native-navigation/) on the Capgo docs, or start with the [Capacitor Native Navigation getting started guide](https://capgo.app/docs/plugins/native-navigation/getting-started/).
+
+<a id="compatibility"></a>
+
+## Capacitor version compatibility
 
 | Plugin version | Capacitor compatibility | Maintained |
 | -------------- | ----------------------- | ---------- |
@@ -255,20 +265,9 @@ Keep the modal in this WebView. The overlay is page state, and the router stays 
 
 `@capgo/capacitor-native-navigation` targets Capacitor 9 and Node.js 24+. iOS 27 is supported, including iPhone Duo.
 
-## Migrating from v8 to v9
+<a id="install"></a>
 
-v9 of `@capgo/capacitor-native-navigation` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
-
-```bash
-npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-native-navigation@^9.0.0
-npx cap sync
-```
-
-Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
-
-No plugin API was removed: the JavaScript API of v9 is the same as v8.
-
-## Install
+## Install the Capacitor Native Navigation plugin
 
 You can use our AI-Assisted Setup to install the plugin. Add the Capgo skills to your AI tool using the following command:
 
@@ -747,7 +746,22 @@ npx cap add android
 npx cap sync
 ```
 
-## API
+## Migrating from v8 to v9
+
+v9 of `@capgo/capacitor-native-navigation` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
+
+```bash
+npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-native-navigation@^9.0.0
+npx cap sync
+```
+
+Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
+
+No plugin API was removed: the JavaScript API of v9 is the same as v8.
+
+<a id="api"></a>
+
+## Capacitor Native Navigation plugin API
 
 <docgen-index>
 
