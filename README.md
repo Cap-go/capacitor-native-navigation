@@ -749,6 +749,17 @@ npx cap sync
 
 ## API
 
+<!-- capgo-related-plugins:start -->
+## Related Capgo Plugins
+
+### Related & complementary Capgo plugins
+
+- [`@capgo/capacitor-edge-to-edge`](https://github.com/Cap-go/capacitor-edge-to-edge) ([docs](https://capgo.app/docs/plugins/edge-to-edge/)) — Native navbar, native tabbar, safe-area inset handling, and WebView snapshot transitions. Use when you want full native navigation chrome; use `capacitor-edge-to-edge` if you only need safe-area insets and bar styling with web navigation.
+- [`@capgo/capacitor-transitions`](https://github.com/Cap-go/capacitor-transitions) ([docs](https://capgo.app/docs/plugins/transitions/)) — `capacitor-transitions` provides lightweight web iOS-style page transitions & edge swipe-back without the native navbar/tabbar shell from `capacitor-native-navigation`.
+- [`@capgo/capacitor-sheets`](https://github.com/Cap-go/capacitor-sheets) ([docs](https://capgo.app/docs/plugins/sheets/)) — Pair native navigation bars/tabs (`capacitor-native-navigation`) with swipeable bottom sheets & drawers (`capacitor-sheets`).
+
+<!-- capgo-related-plugins:end -->
+
 <docgen-index>
 
 * [`configure(...)`](#configure)
