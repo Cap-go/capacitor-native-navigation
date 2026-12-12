@@ -4870,17 +4870,35 @@ func nativeNavigationLiftWebViewOverlaySubviews(
         .forEach { container.bringSubviewToFront($0) }
 }
 
+func nativeNavigationContainsWebKitView(in view: UIView) -> Bool {
+    if view is UIScrollView {
+        return true
+    }
+
+    let className = NSStringFromClass(type(of: view))
+    if className.contains("WK") {
+        return true
+    }
+
+    for subview in view.subviews {
+        if nativeNavigationContainsWebKitView(in: subview) {
+            return true
+        }
+    }
+
+    return false
+}
+
 func nativeNavigationShouldLiftWebViewOverlay(_ view: UIView, excluding excludedViews: [UIView?] = []) -> Bool {
     if excludedViews.contains(where: { $0 === view }) {
         return false
     }
 
-    if view is UIScrollView {
+    if nativeNavigationContainsWebKitView(in: view) {
         return false
     }
 
-    let className = NSStringFromClass(type(of: view))
-    return !className.contains("WK")
+    return true
 }
 
 private func nativeNavigationDeactivateParentConstraints(in parent: UIView, involving view: UIView) -> Bool {
