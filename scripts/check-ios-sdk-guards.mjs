@@ -35,7 +35,6 @@ export const IOS_271_SYMBOLS = [
 export const IOS_271_MEMBERS = ['verticalBarEdge', 'reservedRegions'];
 
 const DIRECTIVE = /^\s*#(if|elseif|else|endif)\b(.*)$/;
-const DECLARATION = /\b(?:func|class|struct|enum|protocol|typealias|actor)\s+([A-Za-z_]\w*)/g;
 
 const compact = (text) => text.replace(/\s+/g, '');
 const SDK_GUARD_COMPACT = compact(SDK_GUARD);
@@ -221,21 +220,82 @@ function walkLines(source, file, visit) {
   return problems;
 }
 
+const TYPE_KEYWORDS = new Set(['func', 'class', 'struct', 'enum', 'protocol', 'typealias', 'actor']);
+const MEMBER_KEYWORDS = new Set(['var', 'let', 'subscript', 'init', 'deinit', 'case', 'extension', 'import']);
+const MODIFIERS = new Set([
+  'override',
+  'private',
+  'fileprivate',
+  'internal',
+  'public',
+  'open',
+  'package',
+  'static',
+  'final',
+  'mutating',
+  'nonmutating',
+  'required',
+  'convenience',
+  'dynamic',
+  'lazy',
+  'weak',
+  'unowned',
+  'nonisolated',
+  'isolated',
+  'indirect',
+  'optional',
+  'consuming',
+  'borrowing',
+  'distributed',
+]);
+const TOKEN = /@?[A-Za-z_]\w*|\S/g;
+
 /**
  * Names of funcs and types declared only inside SDK guards across the given sources.
- * Overrides are skipped (their names belong to the superclass), and names that also have
- * an unguarded declaration (fallbacks, overloads) are left out.
+ * Declarations are read from a token stream, so modifiers on earlier lines still apply.
+ * Overrides are skipped (their names belong to the superclass), class used as a member
+ * modifier (class func, class var, class subscript) is not a type declaration, and names
+ * that also have an unguarded declaration (fallbacks, overloads) are left out.
  */
 export function collectGuardedDeclarations(files) {
   const guardedNames = new Set();
   const openNames = new Set();
   for (const { source, file } of files) {
+    const tokens = [];
     walkLines(source, file, (text, _lineNo, guarded) => {
-      if (/\boverride\b/.test(text)) return;
-      for (const match of text.matchAll(DECLARATION)) {
-        (guarded ? guardedNames : openNames).add(match[1]);
-      }
+      for (const match of text.matchAll(TOKEN)) tokens.push({ value: match[0], guarded });
     });
+    let isOverride = false;
+    let parenDepth = 0;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const { value, guarded } = tokens[i];
+      const next = tokens[i + 1]?.value;
+      if (parenDepth > 0) {
+        if (value === '(') parenDepth += 1;
+        else if (value === ')') parenDepth -= 1;
+        continue;
+      }
+      if (value.startsWith('@')) {
+        if (next === '(') {
+          parenDepth = 1;
+          i += 1;
+        }
+        continue;
+      }
+      if (value === 'override') {
+        isOverride = true;
+        continue;
+      }
+      if (MODIFIERS.has(value)) continue;
+      if (value === 'class' && next && (MODIFIERS.has(next) || MEMBER_KEYWORDS.has(next) || next === 'func')) {
+        continue;
+      }
+      if (TYPE_KEYWORDS.has(value) && next && /^[A-Za-z_]\w*$/.test(next)) {
+        if (!isOverride) (guarded ? guardedNames : openNames).add(next);
+        i += 1;
+      }
+      isOverride = false;
+    }
   }
   return [...guardedNames].filter((name) => !openNames.has(name)).sort();
 }

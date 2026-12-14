@@ -232,4 +232,48 @@ describe('check-ios-sdk-guards', () => {
       expect(problems[0]).toContain('.verticalBarEdge');
     });
   });
+
+  it('treats class as a member modifier when it precedes func, var or subscript', () => {
+    const files = [
+      {
+        file: 'A.swift',
+        source: [
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          'class func sdkHelper() {}',
+          'class var sdkValue: Int { 1 }',
+          'class subscript(index: Int) -> Int { index }',
+          'final class SdkType {}',
+          '#endif',
+        ].join('\n'),
+      },
+      {
+        file: 'B.swift',
+        source: ['func unrelated() {}', 'var plain = 1', 'sdkHelper()'].join('\n'),
+      },
+    ];
+    expect(collectGuardedDeclarations(files)).toEqual(['SdkType', 'sdkHelper']);
+    const problems = analyzeSources(files);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('B.swift:3: iOS 27.1-only symbol sdkHelper');
+  });
+
+  it('applies override on an earlier line to the declaration', () => {
+    const files = [
+      {
+        file: 'A.swift',
+        source: [
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          '@available(iOS 27.1, *)',
+          'override',
+          'func viewDidLoad() {}',
+          'public override',
+          '  class func layerClassName() -> String { "" }',
+          '#endif',
+        ].join('\n'),
+      },
+      { file: 'B.swift', source: ['override func viewDidLoad() {', 'super.viewDidLoad()', '}'].join('\n') },
+    ];
+    expect(collectGuardedDeclarations(files)).toEqual([]);
+    expect(analyzeSources(files)).toEqual([]);
+  });
 });
