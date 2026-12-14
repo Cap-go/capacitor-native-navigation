@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 
-import { analyzeSource, stripComments } from './check-ios-sdk-guards.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { analyzeSource, analyzeSources, codeOnly, collectGuardedDeclarations } from './check-ios-sdk-guards.mjs';
 
 describe('check-ios-sdk-guards', () => {
   it('rejects a compiler-only use after a closed nested SDK guard', () => {
@@ -121,6 +124,112 @@ describe('check-ios-sdk-guards', () => {
   it('handles nested block comments', () => {
     const source = '/* outer /* inner */ UIHingeInteraction */\nlet a = 1';
     expect(analyzeSource(source)).toEqual([]);
-    expect(stripComments(source).split('\n')).toHaveLength(2);
+    expect(codeOnly(source).split('\n')).toHaveLength(2);
+  });
+
+  it('ignores tracked names inside string literals', () => {
+    const source = [
+      'let message = "UIHingeInteraction unavailable"',
+      'let key = insets["verticalBarEdge"] as? String',
+      'let raw = #"UIVerticalBarBehavior \(x)"#',
+    ].join('\n');
+    expect(analyzeSource(source)).toEqual([]);
+  });
+
+  it('still checks code inside string interpolation', () => {
+    const plain = 'let s = "type: \\(UIHingeInteraction.self) done"';
+    const raw = 'let s = #"type: \\#(String(describing: UIHingeInteraction.self))"#';
+    expect(analyzeSource(plain)).toHaveLength(1);
+    expect(analyzeSource(raw)).toHaveLength(1);
+  });
+
+  it('does not read directives from multi-line string text', () => {
+    const source = [
+      '#if canImport(UIKit, _version: 9127.0.85)',
+      'let doc = """',
+      '#endif',
+      '#if compiler(>=6.4)',
+      '"""',
+      'let h = UIHingeInteraction.self',
+      '#endif',
+    ].join('\n');
+    expect(analyzeSource(source)).toEqual([]);
+  });
+
+  it('matches .verticalBarEdge as a member reference only', () => {
+    const guardedByCompiler = [
+      '#if compiler(>=6.4)',
+      'switch traitCollection.verticalBarEdge {',
+      'default: break',
+      '}',
+      '#endif',
+    ].join('\n');
+    expect(analyzeSource(guardedByCompiler)).toHaveLength(1);
+    expect(analyzeSource('let lastReportedVerticalBarEdge: String? = nil')).toEqual([]);
+  });
+
+  it('tracks helpers declared inside SDK guards', () => {
+    const files = [
+      {
+        file: 'A.swift',
+        source: [
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          'private func installHingeObserver() {}',
+          'override func viewDidLoad() {}',
+          '#endif',
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          'func fallbackHelper() {}',
+          '#else',
+          'func fallbackHelper() {}',
+          '#endif',
+        ].join('\n'),
+      },
+      {
+        file: 'B.swift',
+        source: [
+          '#if compiler(>=6.4)',
+          'installHingeObserver()',
+          '#endif',
+          'fallbackHelper()',
+          'super.viewDidLoad()',
+        ].join('\n'),
+      },
+    ];
+    expect(collectGuardedDeclarations(files)).toEqual(['installHingeObserver']);
+    const problems = analyzeSources(files);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('B.swift:2: iOS 27.1-only symbol installHingeObserver');
+  });
+
+  describe('NativeNavigationPlugin.swift guard regressions', () => {
+    const file = path.join(import.meta.dir, '../ios/Sources/NativeNavigationPlugin/NativeNavigationPlugin.swift');
+    const original = fs.readFileSync(file, 'utf8');
+    const guard = '#if canImport(UIKit, _version: 9127.0.85)';
+    const regress = (marker) => {
+      const at = original.indexOf(marker);
+      const guardAt = original.lastIndexOf(guard, at);
+      expect(at).toBeGreaterThan(-1);
+      expect(guardAt).toBeGreaterThan(-1);
+      return original.slice(0, guardAt) + '#if compiler(>=6.4)' + original.slice(guardAt + guard.length);
+    };
+
+    it('accepts the current source', () => {
+      expect(analyzeSources([{ file: 'plugin', source: original }])).toEqual([]);
+    });
+
+    it('rejects the observer installation block behind compiler(>=6.4)', () => {
+      const problems = analyzeSources([{ file: 'plugin', source: regress('installVerticalBarForwarding()\n') }]);
+      expect(problems.map((p) => p.split(' symbol ')[1].split(' ')[0])).toEqual([
+        'installVerticalBarForwarding',
+        'installVerticalBarTraitObserver',
+        'installHingeObserver',
+      ]);
+    });
+
+    it('rejects the trait vertical bar edge block behind compiler(>=6.4)', () => {
+      const problems = analyzeSources([{ file: 'plugin', source: regress('traitCollection.verticalBarEdge') }]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('.verticalBarEdge');
+    });
   });
 });
