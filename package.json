@@ -43,7 +43,7 @@
     "verify:ios": "node scripts/check-ios-sdk-guards.mjs && xcodebuild -scheme CapgoCapacitorNativeNavigation -destination generic/platform=iOS",
     "verify:android": "cd android && ./gradlew clean build test && cd ..",
     "verify:web": "bun run build && bun run test:web",
-    "test:web": "bun test scripts/web-chrome.test.mjs",
+    "test:web": "bun test scripts/web-chrome.test.mjs scripts/check-ios-sdk-guards.test.mjs",
     "lint": "bun run eslint && bun run prettier -- --check && bun run swiftlint -- lint",
     "fmt": "bun run eslint -- --fix && bun run prettier -- --write && bun run swiftlint -- --fix --format",
     "swiftlint": "node-swiftlint",
