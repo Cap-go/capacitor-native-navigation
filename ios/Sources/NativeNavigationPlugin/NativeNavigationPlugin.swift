@@ -3309,7 +3309,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
             return
         }
         didInstallDuoObservers = true
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         installVerticalBarForwarding()
         installVerticalBarTraitObserver()
         installHingeObserver()
@@ -3317,7 +3317,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func requestVerticalBarUpdate() {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *) {
             bridge?.viewController?.setNeedsUpdateOfVerticalBarConfiguration()
             tabBarController?.setNeedsUpdateOfVerticalBarConfiguration()
@@ -3327,7 +3327,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func traitVerticalBarEdge() -> String? {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *) {
             switch bridge?.viewController?.traitCollection.verticalBarEdge {
             case .leading:
@@ -3343,7 +3343,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func reservedRegionPayload() -> [[String: Any]] {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *), let view = bridge?.viewController?.view {
             return duoReservedRegions(in: view)
         }
@@ -3573,7 +3573,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func applyBarButtonAxis(_ axis: String, to item: UIBarButtonItem) {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         guard #available(iOS 27.1, *) else {
             return
         }
@@ -3589,7 +3589,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func applyVerticalBarCompression(to item: UINavigationItem) {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         guard #available(iOS 27.1, *) else {
             return
         }
@@ -3690,7 +3690,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         }
     }
 
-    #if compiler(>=6.4)
+    #if canImport(UIKit, _version: 9127.0.85)
     @available(iOS 27.1, *)
     private func duoReservedRegions(in view: UIView) -> [[String: Any]] {
         let regions = view.reservedRegions(kind: .division) + view.reservedRegions(kind: .occlusion)
@@ -4922,7 +4922,7 @@ final class NativeNavigationTabContentController: UIViewController {
     private weak var hostedWebView: UIView?
     private var snapshotPlaceholder: UIView?
 
-    #if compiler(>=6.4)
+    #if canImport(UIKit, _version: 9127.0.85)
     @available(iOS 27.1, *)
     override var preferredVerticalBarBehavior: UIVerticalBarBehavior {
         NativeNavigationVerticalBarPreference.disabled ? .disabled : .automatic
