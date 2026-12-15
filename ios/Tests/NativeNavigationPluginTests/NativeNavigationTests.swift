@@ -103,6 +103,45 @@ class NativeNavigationTests: XCTestCase {
         XCTAssertTrue(liftedOverlays.first?.value === splashOverlay)
     }
 
+    func testShouldNotLiftWebViewOverlayWhenSubviewContainsScrollView() {
+        let clippingContainer = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let scrollView = UIScrollView(frame: clippingContainer.bounds)
+        clippingContainer.addSubview(scrollView)
+
+        XCTAssertFalse(nativeNavigationShouldLiftWebViewOverlay(clippingContainer))
+    }
+
+    func testLiftWebViewOverlaySubviewsSkipsClippingContainerWithScrollView() {
+        let webView = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let container = UIView(frame: webView.frame)
+        let clippingContainer = UIView(frame: webView.bounds)
+        let scrollView = UIScrollView(frame: webView.bounds)
+        let splashOverlay = UIView(frame: webView.bounds)
+        var liftedOverlays: [NativeNavigationWeakView] = []
+
+        container.addSubview(webView)
+        clippingContainer.addSubview(scrollView)
+        webView.addSubview(clippingContainer)
+        webView.addSubview(splashOverlay)
+
+        nativeNavigationLiftWebViewOverlaySubviews(
+            from: webView,
+            to: container,
+            tracking: &liftedOverlays
+        )
+
+        XCTAssertEqual(clippingContainer.superview, webView)
+        XCTAssertEqual(scrollView.superview, clippingContainer)
+        XCTAssertEqual(splashOverlay.superview, container)
+        XCTAssertEqual(liftedOverlays.count, 1)
+        XCTAssertTrue(liftedOverlays.first?.value === splashOverlay)
+    }
+
+    func testShouldLiftPlainWebViewOverlayWithoutWebKitDescendants() {
+        let overlay = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        XCTAssertTrue(nativeNavigationShouldLiftWebViewOverlay(overlay))
+    }
+
     func testTabContentControllerRejectsLayerCycle() {
         let webView = UIView()
         let controller = NativeNavigationTabContentController()
