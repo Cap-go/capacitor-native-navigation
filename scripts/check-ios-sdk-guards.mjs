@@ -99,7 +99,9 @@ export function isSdkCondition(condition) {
 /**
  * Returns the source with comments and string literal text replaced by spaces. Line breaks
  * are kept so line numbers stay stable. String interpolation (\( ) or \#( ) for raw strings)
- * stays as code. Block comments nest as they do in Swift.
+ * stays as code. Block comments nest as they do in Swift. Extended regex literals (#/.../#,
+ * ##/.../## and so on) are blanked like strings, so a // inside one is not read as a comment.
+ * Bare /.../ literals need no handling: an unescaped / ends them, so they never hold //.
  */
 export function codeOnly(source) {
   const out = source.split('');
@@ -109,6 +111,7 @@ export function codeOnly(source) {
   };
 
   const isStringStart = (i) => source[i] === '"' || (source[i] === '#' && /^#+"/.test(source.slice(i, i + 64)));
+  const isRegexStart = (i) => source[i] === '#' && /^#+\//.test(source.slice(i, i + 64));
 
   // Scans code from i. With untilParen, stops after the ) closing an interpolation.
   function scanCode(i, untilParen) {
@@ -138,6 +141,8 @@ export function codeOnly(source) {
         i = j;
       } else if (isStringStart(i)) {
         i = scanString(i);
+      } else if (isRegexStart(i)) {
+        i = scanRegex(i);
       } else if (untilParen && source[i] === '(') {
         depth += 1;
         i += 1;
@@ -170,6 +175,31 @@ export function codeOnly(source) {
         textStart = j;
       } else if (source.startsWith(escape, j)) {
         j += escape.length + 1;
+      } else if (source.startsWith(closer, j)) {
+        blank(textStart, j);
+        return j + closer.length;
+      } else if (!multiline && source[j] === '\n') {
+        break;
+      } else {
+        j += 1;
+      }
+    }
+    blank(textStart, j);
+    return j;
+  }
+
+  // Scans an extended regex literal starting at i (on the first #) and returns the index after it.
+  // A single-line literal ends at its line break; one whose #/ is followed by a newline is multiline.
+  function scanRegex(i) {
+    let hashes = 0;
+    while (source[i + hashes] === '#') hashes += 1;
+    const textStart = i + hashes + 1;
+    const multiline = source[textStart] === '\n' || source.startsWith('\r\n', textStart);
+    const closer = '/' + '#'.repeat(hashes);
+    let j = textStart;
+    while (j < n) {
+      if (source[j] === '\\') {
+        j += 2;
       } else if (source.startsWith(closer, j)) {
         blank(textStart, j);
         return j + closer.length;
@@ -250,16 +280,20 @@ const MODIFIERS = new Set([
 ]);
 const TOKEN = /@?[A-Za-z_]\w*|\S/g;
 
+const SCOPE_KEYWORDS = new Set(['class', 'struct', 'enum', 'protocol', 'actor']);
+
 /**
  * Names of funcs and types declared only inside SDK guards across the given sources.
  * Declarations are read from a token stream, so modifiers on earlier lines still apply.
  * Overrides are skipped (their names belong to the superclass), class used as a member
- * modifier (class func, class var, class subscript) is not a type declaration, and names
- * that also have an unguarded declaration (fallbacks, overloads) are left out.
+ * modifier (class func, class var, class subscript) is not a type declaration, and a name
+ * is left out only when it also has an unguarded declaration in the same enclosing type
+ * (a fallback or overload). Extensions share the scope of the type they extend, and an
+ * unguarded declaration on an unrelated type does not count as a fallback.
  */
 export function collectGuardedDeclarations(files) {
-  const guardedNames = new Set();
-  const openNames = new Set();
+  const guardedKeys = new Map();
+  const openKeys = new Set();
   for (const { source, file } of files) {
     const tokens = [];
     walkLines(source, file, (text, _lineNo, guarded) => {
@@ -267,9 +301,21 @@ export function collectGuardedDeclarations(files) {
     });
     let isOverride = false;
     let parenDepth = 0;
+    let pendingScope = null;
+    const braces = [];
+    const scopeKey = (name) => [...braces.filter(Boolean), name].join('.');
     for (let i = 0; i < tokens.length; i += 1) {
       const { value, guarded } = tokens[i];
       const next = tokens[i + 1]?.value;
+      if (value === '{') {
+        braces.push(pendingScope);
+        pendingScope = null;
+        continue;
+      }
+      if (value === '}') {
+        braces.pop();
+        continue;
+      }
       if (parenDepth > 0) {
         if (value === '(') parenDepth += 1;
         else if (value === ')') parenDepth -= 1;
@@ -290,14 +336,32 @@ export function collectGuardedDeclarations(files) {
       if (value === 'class' && next && (MODIFIERS.has(next) || MEMBER_KEYWORDS.has(next) || next === 'func')) {
         continue;
       }
+      if (value === 'extension' && next && /^[A-Za-z_]\w*$/.test(next)) {
+        let name = next;
+        i += 1;
+        while (tokens[i + 1]?.value === '.' && /^[A-Za-z_]\w*$/.test(tokens[i + 2]?.value ?? '')) {
+          name += '.' + tokens[i + 2].value;
+          i += 2;
+        }
+        pendingScope = name;
+        isOverride = false;
+        continue;
+      }
       if (TYPE_KEYWORDS.has(value) && next && /^[A-Za-z_]\w*$/.test(next)) {
-        if (!isOverride) (guarded ? guardedNames : openNames).add(next);
+        if (!isOverride) {
+          const key = scopeKey(next);
+          if (guarded) guardedKeys.set(key, next);
+          else openKeys.add(key);
+        }
+        if (SCOPE_KEYWORDS.has(value)) pendingScope = next;
         i += 1;
       }
       isOverride = false;
     }
   }
-  return [...guardedNames].filter((name) => !openNames.has(name)).sort();
+  const names = new Set();
+  for (const [key, name] of guardedKeys) if (!openKeys.has(key)) names.add(name);
+  return [...names].sort();
 }
 
 /**
@@ -307,7 +371,13 @@ export function collectGuardedDeclarations(files) {
  */
 export function analyzeSource(source, file = '<source>', extraSymbols = []) {
   const matchers = [
-    ...[...IOS_271_SYMBOLS, ...extraSymbols].map((name) => [name, new RegExp('\\b' + name + '\\b')]),
+    ...IOS_271_SYMBOLS.map((name) => [name, new RegExp('\\b' + name + '\\b')]),
+    // A declaration of a tracked helper name is not a reference to it (e.g. an unrelated type's
+    // own unguarded method with the same name), so only uses are matched.
+    ...extraSymbols.map((name) => [
+      name,
+      new RegExp('(?<!\\b(?:func|class|struct|enum|protocol|typealias|actor)\\s+)\\b' + name + '\\b'),
+    ]),
     ...IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('\\.\\s*' + name + '\\b')]),
   ];
   const problems = [];

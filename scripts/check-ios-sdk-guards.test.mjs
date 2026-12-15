@@ -201,6 +201,62 @@ describe('check-ios-sdk-guards', () => {
     expect(problems[0]).toContain('B.swift:2: iOS 27.1-only symbol installHingeObserver');
   });
 
+  it('does not let an unguarded method on another type hide an SDK-only helper', () => {
+    const files = [
+      {
+        file: 'A.swift',
+        source: [
+          'class A {',
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          '  func sdkHelper() {}',
+          '#endif',
+          '  func sameScopeHelper() {}',
+          '}',
+          'extension A {',
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          '  func sameScopeHelper() {}',
+          '#endif',
+          '}',
+          'struct B {',
+          '  func sdkHelper() {}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        file: 'C.swift',
+        source: ['#if compiler(>=6.4)', 'A().sdkHelper()', '#endif', 'A().sameScopeHelper()'].join('\n'),
+      },
+    ];
+    expect(collectGuardedDeclarations(files)).toEqual(['sdkHelper']);
+    const problems = analyzeSources(files);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('C.swift:2: iOS 27.1-only symbol sdkHelper');
+  });
+
+  it('keeps code after an extended regex literal that contains //', () => {
+    const source = [
+      '#if compiler(>=6.4)',
+      'let pattern = #/https://example.com/#; let h = UIHingeInteraction.self',
+      'let deeper = ##/a//b/##; let b = UIVerticalBarBehavior.automatic',
+      '#endif',
+    ].join('\n');
+    expect(codeOnly(source).split('\n')[1]).toContain('UIHingeInteraction');
+    expect(codeOnly(source).split('\n')[1]).not.toContain('example');
+    const problems = analyzeSource(source);
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain(':2: iOS 27.1-only symbol UIHingeInteraction');
+    expect(problems[1]).toContain(':3: iOS 27.1-only symbol UIVerticalBarBehavior');
+  });
+
+  it('blanks a multiline extended regex literal', () => {
+    const source = ['let r = #/', '  UIHingeInteraction // not code', '/#', 'let h = UIHingeInteraction.self'].join(
+      '\n',
+    );
+    const problems = analyzeSource(source);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(':4: iOS 27.1-only symbol UIHingeInteraction');
+  });
+
   describe('NativeNavigationPlugin.swift guard regressions', () => {
     const file = path.join(import.meta.dir, '../ios/Sources/NativeNavigationPlugin/NativeNavigationPlugin.swift');
     const original = fs.readFileSync(file, 'utf8');
