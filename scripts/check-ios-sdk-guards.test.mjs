@@ -257,6 +257,45 @@ describe('check-ios-sdk-guards', () => {
     expect(problems[0]).toContain(':4: iOS 27.1-only symbol UIHingeInteraction');
   });
 
+  it('does not treat a different overload as an SDK fallback', () => {
+    const files = [
+      {
+        file: 'A.swift',
+        source: [
+          'class A {',
+          '#if canImport(UIKit, _version: 9127.0.85)',
+          '  func sdkHelper(_ value: Int) {}',
+          '  func sameSignature(_ value: Int) {}',
+          '#else',
+          '  func sameSignature(_ value: Int) {}',
+          '#endif',
+          '  func sdkHelper(_ value: String) {}',
+          '}',
+        ].join('\n'),
+      },
+      {
+        file: 'B.swift',
+        source: ['#if compiler(>=6.4)', 'A().sdkHelper(1)', '#endif', 'A().sameSignature(1)'].join('\n'),
+      },
+    ];
+    expect(collectGuardedDeclarations(files)).toEqual(['sdkHelper']);
+    const problems = analyzeSources(files);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('B.swift:2: iOS 27.1-only symbol sdkHelper');
+  });
+
+  it('rejects a member split after a trailing dot outside the SDK guard', () => {
+    for (const member of ['verticalBarEdge', 'reservedRegions']) {
+      const source = ['#if compiler(>=6.4)', 'let value = traitCollection.', '', '    ' + member, '#endif'].join('\n');
+      const problems = analyzeSource(source);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain(':4: iOS 27.1-only symbol .' + member);
+      const guarded = source.replace('#if compiler(>=6.4)', '#if canImport(UIKit, _version: 9127.0.85)');
+      expect(analyzeSource(guarded)).toEqual([]);
+    }
+    expect(analyzeSource(['let total = 1 +', '  verticalBarEdge'].join('\n'))).toEqual([]);
+  });
+
   describe('NativeNavigationPlugin.swift guard regressions', () => {
     const file = path.join(import.meta.dir, '../ios/Sources/NativeNavigationPlugin/NativeNavigationPlugin.swift');
     const original = fs.readFileSync(file, 'utf8');

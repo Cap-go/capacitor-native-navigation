@@ -282,13 +282,39 @@ const TOKEN = /@?[A-Za-z_]\w*|\S/g;
 
 const SCOPE_KEYWORDS = new Set(['class', 'struct', 'enum', 'protocol', 'actor']);
 
+/** Skips a balanced open/close token group starting at tokens[i]; returns the index after it. */
+function skipGroup(tokens, i, open, close) {
+  let depth = 0;
+  for (let j = i; j < tokens.length; j += 1) {
+    if (tokens[j].value === open) depth += 1;
+    else if (tokens[j].value === close && --depth === 0) return j + 1;
+  }
+  return tokens.length;
+}
+
+/**
+ * The parameter clause (and generic clause) of a func whose name ends just before tokens[i],
+ * written as compact text, so overloads with different parameters get different keys while a
+ * same-signature #else implementation keeps the same key.
+ */
+function signatureAt(tokens, i) {
+  let start = i;
+  if (tokens[start]?.value === '<') start = skipGroup(tokens, start, '<', '>');
+  if (tokens[start]?.value !== '(') return '';
+  const end = skipGroup(tokens, start, '(', ')');
+  return tokens
+    .slice(i, end)
+    .map((t) => t.value)
+    .join(' ');
+}
+
 /**
  * Names of funcs and types declared only inside SDK guards across the given sources.
  * Declarations are read from a token stream, so modifiers on earlier lines still apply.
  * Overrides are skipped (their names belong to the superclass), class used as a member
  * modifier (class func, class var, class subscript) is not a type declaration, and a name
- * is left out only when it also has an unguarded declaration in the same enclosing type
- * (a fallback or overload). Extensions share the scope of the type they extend, and an
+ * is left out only when it also has an unguarded declaration in the same enclosing type with
+ * the same parameter clause (a fallback). A different overload is not a fallback. Extensions share the scope of the type they extend, and an
  * unguarded declaration on an unrelated type does not count as a fallback.
  */
 export function collectGuardedDeclarations(files) {
@@ -349,7 +375,7 @@ export function collectGuardedDeclarations(files) {
       }
       if (TYPE_KEYWORDS.has(value) && next && /^[A-Za-z_]\w*$/.test(next)) {
         if (!isOverride) {
-          const key = scopeKey(next);
+          const key = scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
           if (guarded) guardedKeys.set(key, next);
           else openKeys.add(key);
         }
@@ -380,12 +406,23 @@ export function analyzeSource(source, file = '<source>', extraSymbols = []) {
     ]),
     ...IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('\\.\\s*' + name + '\\b')]),
   ];
+  // Swift allows a line break after the dot of a member access (traitCollection.\n verticalBarEdge),
+  // so a line starting with a tracked member also counts when the previous code line ends with a dot.
+  const splitMembers = IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('^\\s*' + name + '\\b')]);
   const problems = [];
+  let previousEndsWithDot = false;
   const directiveProblems = walkLines(source, file, (text, lineNo, guarded) => {
+    const endsWithDot = previousEndsWithDot;
+    if (text.trim() !== '') previousEndsWithDot = /\.\s*$/.test(text);
     if (guarded) return;
+    const report = (name) =>
+      problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
     for (const [name, re] of matchers) {
-      if (re.test(text)) {
-        problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
+      if (re.test(text)) report(name);
+    }
+    if (endsWithDot) {
+      for (const [name, re] of splitMembers) {
+        if (re.test(text)) report(name);
       }
     }
   });
