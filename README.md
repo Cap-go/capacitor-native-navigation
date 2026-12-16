@@ -19,7 +19,7 @@ Give your Capacitor app a native navigation bar and tab bar, with system Liquid 
   <h2>
     <a href="https://capgo.app/register/?ref=plugin_native_navigation">➡️ Get started for free</a>
   </h2>
-  <p>14-day free trial. No credit card required</p>
+  <p>14-day free trial</p>
 </div>
 
 > 🤖 **Building with an AI coding agent?** Install [Capgo skills](https://capgo.app/skills/?ref=plugin_native_navigation) so Claude Code, Codex, Cursor, Copilot, or Gemini CLI know how to install and use `@capgo/capacitor-native-navigation` in your Capacitor app: `npx skills add Cap-go/capgo-skills`. Then ask your agent: _"Add @capgo/capacitor-native-navigation to my Capacitor app and wire it up."_ [Agent setup guides](https://capgo.app/agents/?ref=plugin_native_navigation) · [Hosted MCP](https://capgo.app/docs/ai/mcp/?ref=plugin_native_navigation)
