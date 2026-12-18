@@ -93,10 +93,12 @@ import CapgoCapacitorNativeNavigation
 // return NativeNavigationBridgeViewController()
 
 final class BridgeViewController: CAPBridgeViewController {
+  #if compiler(>=6.4)
   @available(iOS 27.1, *)
   override var childForPreferredVerticalBarBehavior: UIViewController? {
     NativeNavigationPlugin.verticalBarBehaviorChild(in: self)
   }
+  #endif
 }
 ```
 
