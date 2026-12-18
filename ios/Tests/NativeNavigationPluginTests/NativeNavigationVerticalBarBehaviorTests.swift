@@ -37,7 +37,8 @@ final class NativeNavigationVerticalBarBehaviorTests: XCTestCase {
     }
     #endif
 
-    func testInstallDuoObserversDoesNotSubclassBridgeViewController() {
+    @MainActor
+    func testLoadDoesNotSubclassBridgeViewController() {
         let host = UIViewController()
         _ = host.view
         let classBefore = NSStringFromClass(type(of: host))
@@ -46,8 +47,8 @@ final class NativeNavigationVerticalBarBehaviorTests: XCTestCase {
         let testBridge = ScrollLayoutTestBridge(viewController: host, webView: webView)
         let plugin = NativeNavigationPlugin()
         plugin.bridge = testBridge
-        plugin.installDuoObservers()
-        plugin.installDuoObservers()
+        plugin.load()
+        plugin.load()
 
         let classAfter = NSStringFromClass(type(of: host))
         XCTAssertEqual(classBefore, classAfter)
