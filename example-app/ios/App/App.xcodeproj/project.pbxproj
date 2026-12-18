@@ -384,7 +384,7 @@
 		};
 		A1B2C3D22AF431CB00220027 /* XCLocalSwiftPackageReference "capacitor-native-navigation" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "../../../node_modules/@capgo/capacitor-native-navigation";
+			relativePath = "../../node_modules/@capgo/capacitor-native-navigation";
 		};
 /* End XCLocalSwiftPackageReference section */
 
