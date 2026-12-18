@@ -6,7 +6,10 @@ import XCTest
 
 final class NativeNavigationVerticalBarBehaviorTests: XCTestCase {
     #if compiler(>=6.4)
-    func testVerticalBarBehaviorChildReturnsTabControllerWhenPresent() {
+    func testVerticalBarBehaviorChildReturnsTabControllerWhenPresent() throws {
+        guard #available(iOS 27.1, *) else {
+            throw XCTSkip("Requires iOS 27.1 runtime")
+        }
         let host = UIViewController()
         _ = host.view
 
@@ -18,14 +21,20 @@ final class NativeNavigationVerticalBarBehaviorTests: XCTestCase {
         XCTAssertTrue(child === tabController)
     }
 
-    func testVerticalBarBehaviorChildReturnsNilWhenAbsent() {
+    func testVerticalBarBehaviorChildReturnsNilWhenAbsent() throws {
+        guard #available(iOS 27.1, *) else {
+            throw XCTSkip("Requires iOS 27.1 runtime")
+        }
         let host = UIViewController()
         _ = host.view
 
         XCTAssertNil(NativeNavigationPlugin.verticalBarBehaviorChild(in: host))
     }
 
-    func testVerticalBarBehaviorChildIgnoresNonTabChildren() {
+    func testVerticalBarBehaviorChildIgnoresNonTabChildren() throws {
+        guard #available(iOS 27.1, *) else {
+            throw XCTSkip("Requires iOS 27.1 runtime")
+        }
         let host = UIViewController()
         _ = host.view
 

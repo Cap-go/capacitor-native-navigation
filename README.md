@@ -79,11 +79,15 @@ await NativeNavigation.setNavbar({
 
 `--cap-native-navigation-division-x` and `--cap-native-navigation-division-width` mark the fold so a web layout can split around it. The plugin still uses one WebView. On a phone with no rail those inset variables are `0px`.
 
-On iOS 27.1+, subclass `CAPBridgeViewController` and forward vertical bar behavior to the plugin tab bar controller:
+On iOS 27.1+, subclass `CAPBridgeViewController` and forward vertical bar behavior to the plugin tab bar controller. Wire it up by setting the storyboard root custom class and module to `BridgeViewController`, or by returning `BridgeViewController()` from your programmatic host (for example `CapacitorView.makeUIViewController`).
 
 ```swift
 import Capacitor
+#if canImport(NativeNavigationPlugin)
+import NativeNavigationPlugin
+#elseif canImport(CapgoCapacitorNativeNavigation)
 import CapgoCapacitorNativeNavigation
+#endif
 
 final class BridgeViewController: CAPBridgeViewController {
   @available(iOS 27.1, *)
