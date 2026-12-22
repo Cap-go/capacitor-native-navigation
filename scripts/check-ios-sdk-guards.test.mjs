@@ -313,9 +313,8 @@ describe('check-ios-sdk-guards', () => {
     });
 
     it('rejects the observer installation block behind compiler(>=6.4)', () => {
-      const problems = analyzeSources([{ file: 'plugin', source: regress('installVerticalBarForwarding()\n') }]);
+      const problems = analyzeSources([{ file: 'plugin', source: regress('installVerticalBarTraitObserver()\n') }]);
       expect(problems.map((p) => p.split(' symbol ')[1].split(' ')[0])).toEqual([
-        'installVerticalBarForwarding',
         'installVerticalBarTraitObserver',
         'installHingeObserver',
       ]);

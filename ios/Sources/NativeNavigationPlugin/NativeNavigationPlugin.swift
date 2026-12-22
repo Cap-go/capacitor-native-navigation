@@ -2,7 +2,6 @@
 
 import Foundation
 import Capacitor
-import ObjectiveC
 import UIKit
 import WebKit
 
@@ -3310,11 +3309,18 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         }
         didInstallDuoObservers = true
         #if canImport(UIKit, _version: 9127.0.85)
-        installVerticalBarForwarding()
         installVerticalBarTraitObserver()
         installHingeObserver()
         #endif
     }
+
+    #if compiler(>=6.4)
+    /// Returns the plugin tab bar child for `childForPreferredVerticalBarBehavior` overrides on the bridge view controller.
+    @available(iOS 27.1, *)
+    @objc public static func verticalBarBehaviorChild(in viewController: UIViewController) -> UIViewController? {
+        viewController.children.first { $0 is NativeNavigationTabController }
+    }
+    #endif
 
     private func requestVerticalBarUpdate() {
         #if canImport(UIKit, _version: 9127.0.85)
@@ -3704,39 +3710,6 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
                 "active": region.isActive
             ]
         }
-    }
-
-    private func installVerticalBarForwarding() {
-        guard #available(iOS 27.1, *), let bridgeViewController = bridge?.viewController else {
-            return
-        }
-        let currentClass: AnyClass = object_getClass(bridgeViewController) ?? type(of: bridgeViewController)
-        let currentName = NSStringFromClass(currentClass)
-        if currentName.hasSuffix("_CapNativeVerticalBar") {
-            return
-        }
-        let subclassName = currentName + "_CapNativeVerticalBar"
-        let subclass: AnyClass
-        if let existing = NSClassFromString(subclassName) {
-            subclass = existing
-        } else {
-            guard let created = objc_allocateClassPair(currentClass, subclassName, 0) else {
-                return
-            }
-            let block: @convention(block) (AnyObject) -> UIViewController? = { object in
-                (object as? UIViewController)?.children.first { $0 is NativeNavigationTabController }
-            }
-            let implementation = imp_implementationWithBlock(block)
-            class_addMethod(
-                created,
-                NSSelectorFromString("childViewControllerForPreferredVerticalBarBehavior"),
-                implementation,
-                "@@:"
-            )
-            objc_registerClassPair(created)
-            subclass = created
-        }
-        object_setClass(bridgeViewController, subclass)
     }
 
     private func installVerticalBarTraitObserver() {
