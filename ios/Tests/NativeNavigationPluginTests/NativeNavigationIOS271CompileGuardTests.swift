@@ -11,7 +11,15 @@ final class NativeNavigationIOS271CompileGuardTests: XCTestCase {
 
     #if canImport(UIKit, _version: 9127.0.85)
     func testVerticalBarSDKGuardCompilesWithIOS271UIKit() {
-        XCTAssertTrue(true)
+        if #available(iOS 27.1, *) {
+            let controller = NativeNavigationTabContentController()
+            _ = controller.view
+            let behavior = controller.preferredVerticalBarBehavior
+            XCTAssertEqual(
+                behavior,
+                NativeNavigationVerticalBarPreference.disabled ? .disabled : .automatic
+            )
+        }
     }
     #endif
 }

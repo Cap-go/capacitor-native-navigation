@@ -22,6 +22,8 @@ export const SDK_GUARD = 'canImport(UIKit, _version: 9127.0.85)';
 export const IOS_271_SYMBOLS = [
   'UIHingeInteraction',
   'UIVerticalBarBehavior',
+  'UIBarButtonItem.AxisBehavior',
+  'UIVerticalBarCompressionBehavior',
   'duoReservedRegions',
   'axisBehavior',
   'verticalBarCompressionBehavior',
@@ -38,6 +40,15 @@ const DIRECTIVE = /^\s*#(if|elseif|else|endif)\b(.*)$/;
 
 const compact = (text) => text.replace(/\s+/g, '');
 const SDK_GUARD_COMPACT = compact(SDK_GUARD);
+
+/** Whole-identifier match, or a literal dotted type name such as UIBarButtonItem.AxisBehavior. */
+function symbolMatcher(name) {
+  if (name.includes('.')) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(escaped);
+  }
+  return new RegExp('\\b' + name + '\\b');
+}
 
 /** Removes parentheses that wrap the whole expression, e.g. ((a)) becomes a. */
 function stripOuterParens(expr) {
@@ -397,7 +408,7 @@ export function collectGuardedDeclarations(files) {
  */
 export function analyzeSource(source, file = '<source>', extraSymbols = []) {
   const matchers = [
-    ...IOS_271_SYMBOLS.map((name) => [name, new RegExp('\\b' + name + '\\b')]),
+    ...IOS_271_SYMBOLS.map((name) => [name, symbolMatcher(name)]),
     // A declaration of a tracked helper name is not a reference to it (e.g. an unrelated type's
     // own unguarded method with the same name), so only uses are matched.
     ...extraSymbols.map((name) => [
