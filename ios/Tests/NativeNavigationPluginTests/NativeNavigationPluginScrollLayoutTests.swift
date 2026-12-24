@@ -46,6 +46,20 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         XCTAssertGreaterThan(revealedBlurHeight, collapsedBlurHeight + 40)
     }
 
+    func testLayoutChromeDuringAnimatedCollapseKeepsCenterStable() throws {
+        let fixture = try makeWindowFixture()
+        let plugin = fixture.plugin
+        let container = fixture.container
+        let expectedCenter = fixture.revealedContainerCenter
+
+        plugin.scrollLayout_setCollapsed(true, animated: true)
+        plugin.scrollLayout_layoutChrome()
+        XCTAssertEqual(container.center.x, expectedCenter.x, accuracy: 0.5)
+        XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
+        let hideDistance = plugin.scrollLayout_navbarHideDistance(from: container)
+        XCTAssertGreaterThan(hideDistance, 40)
+    }
+
     func testAnimatedRevealNotifiesInsetsBeforeAnimationEnds() throws {
         let fixture = try makeWindowFixture()
         let plugin = fixture.plugin
