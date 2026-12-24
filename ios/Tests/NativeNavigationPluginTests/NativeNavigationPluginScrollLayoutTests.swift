@@ -27,9 +27,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         XCTAssertEqual(container.bounds.size.height, revealedSize.height, accuracy: 0.01)
         XCTAssertEqual(container.center.x, expectedCenter.x, accuracy: 0.5)
         XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
-        let hideDistance = plugin.scrollLayout_navbarHideDistance(from: container)
-        XCTAssertGreaterThan(hideDistance, 40)
-        XCTAssertEqual(container.transform.ty, -hideDistance, accuracy: 0.01)
+        assertNavbarCollapsed(fixture)
         let collapsedBlurHeight = plugin.scrollLayout_lastPushedNavbarBlurHeight()
         XCTAssertEqual(collapsedBlurHeight, 0, accuracy: 0.01)
 
@@ -57,8 +55,20 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         plugin.scrollLayout_layoutChrome()
         XCTAssertEqual(container.center.x, expectedCenter.x, accuracy: 0.5)
         XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
-        let hideDistance = plugin.scrollLayout_navbarHideDistance(from: container)
-        XCTAssertGreaterThan(hideDistance, 40)
+        assertNavbarCollapsed(fixture)
+    }
+
+    private func assertNavbarCollapsed(_ fixture: WindowFixture, file: StaticString = #filePath, line: UInt = #line) {
+        let container = fixture.container
+        XCTAssertEqual(container.alpha, 0, accuracy: 0.01, file: file, line: line)
+        if UIAccessibility.isReduceMotionEnabled {
+            XCTAssertEqual(container.transform.ty, 0, accuracy: 0.01, file: file, line: line)
+        } else {
+            let hideDistance = fixture.plugin.scrollLayout_navbarHideDistance(from: container)
+            XCTAssertGreaterThan(hideDistance, 40, file: file, line: line)
+            let expectedSlide = fixture.revealedNavbarInsetHeight - fixture.plugin.scrollLayout_lastNotifiedNavbarHeight()
+            XCTAssertEqual(container.transform.ty, -expectedSlide, accuracy: 0.01, file: file, line: line)
+        }
     }
 
     func testAnimatedRevealNotifiesInsetsBeforeAnimationEnds() throws {
