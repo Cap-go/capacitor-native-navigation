@@ -102,6 +102,9 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         let expectedCenter = fixture.revealedContainerCenter
 
         plugin.scrollLayout_setCollapsed(true)
+        // Exercise the sliding collapse even when Reduce Motion makes the navbar fade in place.
+        let hideDistance = fixture.revealedNavbarInsetHeight - plugin.scrollLayout_lastNotifiedNavbarHeight()
+        container.transform = CGAffineTransform(translationX: 0, y: -hideDistance)
         plugin.scrollLayout_applyLegacyMainFrameAssignment(revealedContainerSize: fixture.revealedContainerSize)
         XCTAssertNotEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
 
