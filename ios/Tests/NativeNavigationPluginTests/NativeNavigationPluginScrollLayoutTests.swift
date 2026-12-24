@@ -93,10 +93,11 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
 
         plugin.scrollLayout_setCollapsed(true)
         plugin.scrollLayout_applyLegacyMainFrameAssignment(revealedContainerSize: fixture.revealedContainerSize)
-        plugin.scrollLayout_updateInsetsAndNotify()
-        drainMainQueue(for: 0.1)
-
         XCTAssertNotEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
+
+        // The inset update runs layoutChrome() and repairs the legacy frame assignment.
+        plugin.scrollLayout_updateInsetsAndNotify()
+        XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
     }
 
     override func tearDown() {
