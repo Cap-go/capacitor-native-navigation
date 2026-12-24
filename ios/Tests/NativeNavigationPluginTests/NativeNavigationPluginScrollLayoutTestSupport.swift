@@ -18,6 +18,7 @@ extension NativeNavigationPlugin {
         scrollLayoutHarnessLastNavbarBlurHeight
     }
 
+    @discardableResult
     func scrollLayout_prepareHarness(
         rootView: UIView,
         windowHost: UIViewController,
@@ -25,7 +26,7 @@ extension NativeNavigationPlugin {
         width: CGFloat,
         safeAreaTop: CGFloat,
         drain: (TimeInterval) -> Void
-    ) {
+    ) -> ScrollLayoutTestBridge {
         rootView.frame = CGRect(x: 0, y: 0, width: width, height: 800)
         let layoutHost = ScrollLayoutHostViewController(rootView: rootView)
         windowHost.addChild(layoutHost)
@@ -52,6 +53,7 @@ extension NativeNavigationPlugin {
                 "scrollBehavior": "both"
             ]
         )
+        return testBridge
     }
 
     func scrollLayout_setCollapsed(_ collapsed: Bool, animated: Bool = false) {

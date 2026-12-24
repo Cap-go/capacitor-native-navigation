@@ -9,6 +9,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
     /// Drives `additionalSafeAreaInsets` in the harness only; assertions use measured layout.
     private let harnessSafeAreaTop: CGFloat = 59
     private var webViewLoadObserverRetention = [WebViewLoadObserver]()
+    private var harnessBridgeRetention = [ScrollLayoutTestBridge]()
 
     func testNavbarScrollCollapseLayoutThroughPlugin() throws {
         let fixture = try makeWindowFixture()
@@ -100,6 +101,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
 
     override func tearDown() {
         webViewLoadObserverRetention.removeAll()
+        harnessBridgeRetention.removeAll()
         super.tearDown()
     }
 
@@ -157,7 +159,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         )
 
         let plugin = NativeNavigationPlugin()
-        plugin.scrollLayout_prepareHarness(
+        let harnessBridge = plugin.scrollLayout_prepareHarness(
             rootView: rootView,
             windowHost: host,
             webView: webView,
@@ -165,6 +167,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
             safeAreaTop: harnessSafeAreaTop,
             drain: drainMainQueue(for:)
         )
+        harnessBridgeRetention.append(harnessBridge)
         plugin.scrollLayout_updateInsetsAndNotify()
         drainMainQueue(for: 0.2)
 
