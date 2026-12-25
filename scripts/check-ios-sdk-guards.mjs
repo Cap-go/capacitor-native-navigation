@@ -44,10 +44,12 @@ const DIRECTIVE = /^\s*#(if|elseif|else|endif)\b(.*)$/;
 const compact = (text) => text.replace(/\s+/g, '');
 const SDK_GUARD_COMPACT = compact(SDK_GUARD);
 
-/** Whole-identifier match, also for a dotted type name such as UIBarButtonItem.AxisBehavior. */
+/**
+ * Whole-identifier match, also for a dotted type name such as UIBarButtonItem.AxisBehavior, which
+ * Swift allows to have whitespace and line breaks around the dot.
+ */
 function symbolMatcher(name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp('\\b' + escaped + '\\b');
+  return new RegExp('\\b' + name.split('.').join('\\s*\\.\\s*') + '\\b', 'g');
 }
 
 /** Removes parentheses that wrap the whole expression, e.g. ((a)) becomes a. */
@@ -468,25 +470,62 @@ function skipType(tokens, i) {
   return j;
 }
 
-/** The sorted requirements of the where clause after a parameter clause ending at tokens[i], if any. */
+/**
+ * The sorted requirements of the where clause starting at tokens[i], or none if there is no where.
+ * T: P & Q counts as the two requirements T: P and T: Q.
+ */
 function whereRequirements(tokens, i) {
-  let j = skipEffects(tokens, i);
-  if (tokens[j]?.value === '-' && tokens[j + 1]?.value === '>') j = skipType(tokens, j + 2);
-  if (tokens[j]?.value !== 'where') return [];
+  if (tokens[i]?.value !== 'where') return [];
+  const text = (from, to) =>
+    tokens
+      .slice(from, to)
+      .map((t) => t.value)
+      .join(' ');
   const requirements = [];
+  let j = i;
   do {
     const start = j + 1;
     j = skipType(tokens, start);
     while (tokens[j]?.value === ':' || tokens[j]?.value === '=') j += 1;
+    const subject = text(start, j);
+    const typeStart = j;
     j = skipType(tokens, j);
-    requirements.push(
-      tokens
-        .slice(start, j)
-        .map((t) => t.value)
-        .join(' '),
-    );
+    for (const part of text(typeStart, j).split(/ & (?![^(<[]*[)>\]])/)) requirements.push(subject + ' ' + part);
   } while (tokens[j]?.value === ',');
   return requirements.sort();
+}
+
+/** The index after the effects and return type that follow a parameter clause ending at tokens[i]. */
+function skipResult(tokens, i) {
+  const j = skipEffects(tokens, i);
+  return tokens[j]?.value === '-' && tokens[j + 1]?.value === '>' ? skipType(tokens, j + 2) : j;
+}
+
+/**
+ * Reads an extension header whose extended type starts at tokens[i]. Returns the name of the
+ * type, the requirements its members need (generic arguments and where clause) and the index
+ * of the opening brace.
+ */
+function extensionHeader(tokens, i) {
+  const typeEnd = skipType(tokens, i);
+  const requirements = [];
+  let name = '';
+  for (let j = i; j < typeEnd;) {
+    const end = tokens[j]?.value === '<' ? skipGroup(tokens, j, '<', '>') : j + 1;
+    const text = tokens
+      .slice(j, end)
+      .map((t) => t.value)
+      .join('');
+    if (text.startsWith('<')) requirements.push(name + text);
+    else name += text;
+    j = end;
+  }
+  let open = typeEnd;
+  while (open < tokens.length && tokens[open].value !== '{') {
+    if (tokens[open].value === 'where') requirements.push(...whereRequirements(tokens, open));
+    open += 1;
+  }
+  return { name, requirements, open };
 }
 
 /**
@@ -501,7 +540,7 @@ function signatureAt(tokens, i) {
   const end = skipGroup(tokens, start, '(', ')');
   const generics = tokens.slice(i, start).map((t) => t.value);
   const parameters = splitParameters(tokens.slice(start + 1, end - 1)).map(normalizeParameter);
-  const requirements = whereRequirements(tokens, end);
+  const requirements = whereRequirements(tokens, skipResult(tokens, end));
   const where = requirements.length > 0 ? ' where ' + requirements.join(' , ') : '';
   return generics.join(' ') + '(' + parameters.join(' , ') + ')' + where;
 }
@@ -513,12 +552,13 @@ function signatureAt(tokens, i) {
  * Declarations are read from a token stream, so modifiers on earlier lines still apply.
  * Overrides are skipped (their names belong to the superclass), and class used as a member
  * modifier (class func, class var, class subscript) is not a type declaration. A different
- * overload is not a fallback. Extensions share the scope of the type they extend, and an
+ * overload is not a fallback. Extensions share the scope of the type they extend, but one in a
+ * constrained extension is a fallback only for a declaration that needs the same constraints. An
  * unguarded declaration on an unrelated type does not count as a fallback. Every function,
  * accessor or closure body is a scope of its own, so a local func is never a fallback for a member.
  */
 function collectHelpers(files) {
-  const guardedKeys = new Map();
+  const guardedDeclarations = [];
   const fallbacksByKey = new Map();
   let bodyCount = 0;
   for (const { source, file } of files) {
@@ -530,12 +570,12 @@ function collectHelpers(files) {
     let parenDepth = 0;
     let pendingScope = null;
     const braces = [];
-    const scopeKey = (name) => [...braces, name].join('.');
+    const scopeKey = (name) => [...braces.map((scope) => scope.name), name].join('.');
     for (let i = 0; i < tokens.length; i += 1) {
       const { value, guarded, conditions } = tokens[i];
       const next = tokens[i + 1]?.value;
       if (value === '{') {
-        braces.push(pendingScope ?? '<body ' + (bodyCount += 1) + '>');
+        braces.push(pendingScope ?? { name: '<body ' + (bodyCount += 1) + '>', requirements: [] });
         pendingScope = null;
         continue;
       }
@@ -563,32 +603,32 @@ function collectHelpers(files) {
       if (value === 'class' && next && (MODIFIERS.has(next) || MEMBER_KEYWORDS.has(next) || next === 'func')) {
         continue;
       }
-      if (value === 'extension' && next && /^[A-Za-z_]\w*$/.test(next)) {
-        let name = next;
-        i += 1;
-        while (tokens[i + 1]?.value === '.' && /^[A-Za-z_]\w*$/.test(tokens[i + 2]?.value ?? '')) {
-          name += '.' + tokens[i + 2].value;
-          i += 2;
-        }
-        pendingScope = name;
+      if (value === 'extension' && next) {
+        const { name, requirements, open } = extensionHeader(tokens, i + 1);
+        pendingScope = { name, requirements };
         isOverride = false;
+        i = open - 1;
         continue;
       }
       if (TYPE_KEYWORDS.has(value) && next && /^[A-Za-z_]\w*$/.test(next)) {
         if (!isOverride) {
           const key = scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
-          if (guarded) guardedKeys.set(key, next);
-          else fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), conditions]);
+          const requirements = braces.flatMap((scope) => scope.requirements);
+          if (guarded) guardedDeclarations.push({ key, name: next, requirements });
+          else fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), { conditions, requirements }]);
         }
-        if (SCOPE_KEYWORDS.has(value)) pendingScope = next;
+        if (SCOPE_KEYWORDS.has(value)) pendingScope = { name: next, requirements: [] };
         i += 1;
       }
       isOverride = false;
     }
   }
   const helpers = new Map();
-  for (const [key, name] of guardedKeys) {
-    helpers.set(name, [...(helpers.get(name) ?? []), fallbacksByKey.get(key) ?? []]);
+  for (const { key, name, requirements } of guardedDeclarations) {
+    const fallbacks = (fallbacksByKey.get(key) ?? [])
+      .filter((fallback) => fallback.requirements.every((requirement) => requirements.includes(requirement)))
+      .map((fallback) => fallback.conditions);
+    helpers.set(name, [...(helpers.get(name) ?? []), fallbacks]);
   }
   return helpers;
 }
@@ -621,29 +661,25 @@ export function analyzeSource(source, file = '<source>', helpers = new Map()) {
       .sort()
       .map((name) => [
         name,
-        new RegExp('(?<!\\b(?:func|class|struct|enum|protocol|typealias|actor)\\s+)\\b' + name + '\\b'),
+        new RegExp('(?<!\\b(?:func|class|struct|enum|protocol|typealias|actor)\\s+)\\b' + name + '\\b', 'g'),
         helpers.get(name),
       ]),
-    ...IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('\\.\\s*' + name + '\\b')]),
+    ...IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('\\.\\s*' + name + '\\b', 'g')]),
   ];
-  // Swift allows a line break after the dot of a member access (traitCollection.\n verticalBarEdge),
-  // so a line starting with a tracked member also counts when the previous code line ends with a dot.
-  const splitMembers = IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('^\\s*' + name + '\\b')]);
   const problems = [];
-  let previousEndsWithDot = false;
+  // Swift allows line breaks around the dot of a qualified name (traitCollection.\n verticalBarEdge),
+  // so each line is matched together with the identifier and dot that end the code before it.
+  // A match counts on the line where it ends.
+  let carry = '';
   const directiveProblems = walkLines(source, file, (text, lineNo, guarded, conditions) => {
-    const endsWithDot = previousEndsWithDot;
-    if (text.trim() !== '') previousEndsWithDot = /\.\s*$/.test(text);
+    const carried = carry.length;
+    const joined = carry + text;
+    carry = /(?:\b\w+\s*)?\.?\s*$/.exec(joined)[0].trimEnd() + ' ';
     if (guarded) return;
-    const report = (name) =>
-      problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
     for (const [name, re, declarations] of matchers) {
-      if (re.test(text) && (!declarations || isUnsafeUse(declarations, conditions))) report(name);
-    }
-    if (endsWithDot) {
-      for (const [name, re] of splitMembers) {
-        if (re.test(text)) report(name);
-      }
+      const isUsed = [...joined.matchAll(re)].some((match) => match.index + match[0].length > carried);
+      if (!isUsed || (declarations && !isUnsafeUse(declarations, conditions))) continue;
+      problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
     }
   });
   return [...problems, ...directiveProblems];

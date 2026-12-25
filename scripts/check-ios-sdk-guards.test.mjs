@@ -361,6 +361,48 @@ describe('check-ios-sdk-guards', () => {
     expect(collectGuardedDeclarations(reordered)).toEqual([]);
   });
 
+  describe('enclosing extension constraints', () => {
+    /** Declares sdkHelper in one extension under the SDK guard and in another under #else, then uses it. */
+    const check = (guardedHeader, fallbackHeader) => {
+      const declare = (header) => header + ' {\n  func sdkHelper() {}\n}';
+      const source = [SDK_IF, declare(guardedHeader), '#else', declare(fallbackHeader), '#endif'].join('\n');
+      return analyzeSources([
+        { file: 'A.swift', source },
+        { file: 'B.swift', source: 'func use() { A().sdkHelper() }' },
+      ]);
+    };
+
+    it('rejects a fallback whose extension needs more than the guarded one', () => {
+      for (const [guardedHeader, fallbackHeader] of [
+        ['extension A where T: P', 'extension A where T: Q'],
+        ['extension A', 'extension A where T: Q'],
+        ['extension A where T: P', 'extension A where T: P, U: Q'],
+        ['extension A: R where T: P', 'extension A: R where T: Q'],
+        ['extension A<Int>', 'extension A<String>'],
+        ['extension A.B', 'extension A.B where T: Q'],
+      ]) {
+        const problems = check(guardedHeader, fallbackHeader);
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toContain('B.swift:1: iOS 27.1-only symbol sdkHelper');
+      }
+    });
+
+    it('accepts a fallback whose extension needs the same or less', () => {
+      for (const [guardedHeader, fallbackHeader] of [
+        ['extension A where T: P', 'extension A where T: P'],
+        ['extension A where T: P, U: Q', 'extension A\n  where U: Q,\n  T: P'],
+        ['extension A where T: P', 'extension A'],
+        ['extension A where T: P', 'class A<T>'],
+        ['extension A where T: P & Q', 'extension A where T: Q'],
+        ['extension A: R where T: P', 'extension A where T: P'],
+        ['extension A<Int>', 'extension A<Int>'],
+        ['extension [Int]', 'extension [Int]'],
+      ]) {
+        expect(check(guardedHeader, fallbackHeader)).toEqual([]);
+      }
+    });
+  });
+
   it('ends the signature of a bodyless requirement before the next declaration', () => {
     const requirements = (tail, following) => 'func sdkHelper<T>(_ value: T) ' + tail + '\n' + following;
     for (const tail of [
@@ -493,6 +535,28 @@ describe('check-ios-sdk-guards', () => {
     expect(analyzeSource('let `verticalBarEdge` = 1')).toEqual([]);
     const files = [{ file: 'A.swift', source: [SDK_IF, 'func `sdkHelper`() {}', '#endif', 'sdkHelper()'].join('\n') }];
     expect(analyzeSources(files)).toHaveLength(1);
+  });
+
+  it('matches a qualified type name split across whitespace or lines', () => {
+    for (const [use, line] of [
+      ['typealias RailAxis = UIBarButtonItem.\n    AxisBehavior', 3],
+      ['typealias RailAxis = UIBarButtonItem\n    .AxisBehavior', 3],
+      ['typealias RailAxis = UIBarButtonItem\n    .\n    AxisBehavior', 4],
+      ['typealias RailAxis = UIBarButtonItem. // axis\n\n    `AxisBehavior`', 4],
+      ['typealias RailAxis = UIBarButtonItem . AxisBehavior', 2],
+    ]) {
+      const problems = analyzeSource(['#if compiler(>=6.4)', use, '#endif'].join('\n'));
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain(':' + line + ': iOS 27.1-only symbol UIBarButtonItem.AxisBehavior');
+      expect(analyzeSource([SDK_IF, use, '#endif'].join('\n'))).toEqual([]);
+    }
+    for (const other of [
+      'let a = UIBarButtonItem.\n  AxisBehaviorExtra.none',
+      'let a = MyUIBarButtonItem.\n  AxisBehavior.none',
+      'let a = UIBarButtonItem\nlet AxisBehavior = 1',
+    ]) {
+      expect(analyzeSource(other)).toEqual([]);
+    }
   });
 
   it('does not read a backtick-quoted keyword as a declaration', () => {
