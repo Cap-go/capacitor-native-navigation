@@ -336,6 +336,54 @@ describe('check-ios-sdk-guards', () => {
     }
   });
 
+  it('includes trailing where constraints in the signature of a helper', () => {
+    const helper = (tail) => 'func sdkHelper<T, U>(_ value: T) ' + tail;
+    for (const [guardedTail, fallbackTail] of [
+      ['where T: P {}', 'where T: Q {}'],
+      ['where T: P {}', '{}'],
+      ['where T: class, U: P {}', 'where T: class, U: Q {}'],
+      [
+        'async throws(Failure) -> [T: U]? where T.Item == U {}',
+        'async throws(Failure) -> [T: U]? where T.Item == T {}',
+      ],
+      ['-> Box<(T) -> U> where T: P & Q {}', '-> Box<(T) -> U> where T: P & R {}'],
+    ]) {
+      const files = [
+        ...withElse(helper(guardedTail), helper(fallbackTail)),
+        { file: 'B.swift', source: 'func use(a: A) { a.sdkHelper(1) }' },
+      ];
+      const problems = analyzeSources(files);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('B.swift:1: iOS 27.1-only symbol sdkHelper');
+      expect(collectGuardedDeclarations(withElse(helper(guardedTail), helper(guardedTail)))).toEqual([]);
+    }
+    const reordered = withElse(helper('where T: P, U: Q {}'), helper('where U: Q,\n T: P {}'));
+    expect(collectGuardedDeclarations(reordered)).toEqual([]);
+  });
+
+  it('ends the signature of a bodyless requirement before the next declaration', () => {
+    const requirements = (tail, following) => 'func sdkHelper<T>(_ value: T) ' + tail + '\n' + following;
+    for (const tail of [
+      '',
+      '-> Int',
+      'async throws -> T.Item?',
+      'where T: P',
+      'where T: class',
+      '-> T where T: P & Q',
+    ]) {
+      const files = withElse(
+        requirements(tail, 'func other<U>(_ value: U) where U: P'),
+        requirements(tail, '@discardableResult\nfunc other<U>(_ value: U) -> Int where U: Q'),
+      );
+      expect(collectGuardedDeclarations(files)).toEqual(['other']);
+    }
+    const differing = withElse(
+      requirements('where T: class', 'func other()'),
+      requirements('where T: P', 'func other()'),
+    );
+    expect(collectGuardedDeclarations(differing)).toEqual(['sdkHelper']);
+  });
+
   it('does not treat a local func as a fallback for a guarded member', () => {
     const files = [
       {
@@ -429,6 +477,27 @@ describe('check-ios-sdk-guards', () => {
     const problems = analyzeSources([plugin, regressed]);
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain('iOS 27.1-only symbol childForPreferredVerticalBarBehavior');
+  });
+
+  it('treats a backtick-quoted identifier like the plain one', () => {
+    for (const use of [
+      'let value = traitCollection.`verticalBarEdge`',
+      'let value = view.`reservedRegions`',
+      'let value = traitCollection.\n  `verticalBarEdge`',
+      'let value = view.\n  `reservedRegions`',
+      'let value: UIBarButtonItem.`AxisBehavior`',
+    ]) {
+      expect(analyzeSource(['#if compiler(>=6.4)', use, '#endif'].join('\n'))).toHaveLength(1);
+      expect(analyzeSource([SDK_IF, use, '#endif'].join('\n'))).toEqual([]);
+    }
+    expect(analyzeSource('let `verticalBarEdge` = 1')).toEqual([]);
+    const files = [{ file: 'A.swift', source: [SDK_IF, 'func `sdkHelper`() {}', '#endif', 'sdkHelper()'].join('\n') }];
+    expect(analyzeSources(files)).toHaveLength(1);
+  });
+
+  it('does not read a backtick-quoted keyword as a declaration', () => {
+    const source = [SDK_IF, 'let kind = Kind.`class`', 'later()', '#endif', 'later()'].join('\n');
+    expect(analyzeSources([{ file: 'A.swift', source }])).toEqual([]);
   });
 
   it('rejects a member split after a trailing dot outside the SDK guard', () => {

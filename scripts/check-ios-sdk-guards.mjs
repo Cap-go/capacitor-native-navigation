@@ -313,7 +313,17 @@ export function codeOnly(source) {
   return out.join('');
 }
 
-/** Calls visit(text, lineNo, guarded, conditions) for each non-directive code line; returns directive problems. */
+/** Drops the backticks of quoted identifiers, except around keywords, which need them to stay names. */
+function unquoteIdentifiers(text) {
+  return text.replace(/`([A-Za-z_]\w*)`/g, (quoted, name) =>
+    TYPE_KEYWORDS.has(name) || MEMBER_KEYWORDS.has(name) || MODIFIERS.has(name) ? quoted : name,
+  );
+}
+
+/**
+ * Calls visit(text, lineNo, guarded, conditions) for each non-directive code line, with quoted
+ * identifiers unquoted; returns directive problems.
+ */
 function walkLines(source, file, visit) {
   const problems = [];
   const stack = [];
@@ -339,7 +349,7 @@ function walkLines(source, file, visit) {
         return;
       }
       visit(
-        text,
+        unquoteIdentifiers(text),
         lineNo,
         stack.some((frame) => isSdkCondition(frame.condition)),
         branchConditions(stack),
@@ -381,12 +391,17 @@ const TOKEN = /@?[A-Za-z_]\w*|\S/g;
 
 const SCOPE_KEYWORDS = new Set(['class', 'struct', 'enum', 'protocol', 'actor']);
 
+/** True for the > of a -> arrow, which does not close a generic clause. */
+function isArrowHead(tokens, i) {
+  return tokens[i]?.value === '>' && tokens[i - 1]?.value === '-';
+}
+
 /** Skips a balanced open/close token group starting at tokens[i]; returns the index after it. */
 function skipGroup(tokens, i, open, close) {
   let depth = 0;
   for (let j = i; j < tokens.length; j += 1) {
     if (tokens[j].value === open) depth += 1;
-    else if (tokens[j].value === close && --depth === 0) return j + 1;
+    else if (tokens[j].value === close && !isArrowHead(tokens, j) && --depth === 0) return j + 1;
   }
   return tokens.length;
 }
@@ -396,9 +411,8 @@ function splitParameters(tokens) {
   const parameters = [[]];
   let depth = 0;
   tokens.forEach(({ value }, i) => {
-    const isArrow = value === '>' && tokens[i - 1]?.value === '-';
     if ('([{<'.includes(value)) depth += 1;
-    else if (')]}>'.includes(value) && !isArrow) depth -= 1;
+    else if (')]}>'.includes(value) && !isArrowHead(tokens, i)) depth -= 1;
     if (value === ',' && depth === 0) parameters.push([]);
     else parameters[parameters.length - 1].push(value);
   });
@@ -417,9 +431,67 @@ function normalizeParameter(values) {
   return [label, ':', ...(equals === -1 ? type : [...type.slice(0, equals), '= default'])].join(' ');
 }
 
+const TYPE_PREFIXES = new Set(['some', 'any', 'inout', 'borrowing', 'consuming', 'sending', 'isolated', '~']);
+
+/** Skips async, throws, throws(Failure) and rethrows; returns the index after them. */
+function skipEffects(tokens, i) {
+  let j = i;
+  while (['async', 'throws', 'rethrows'].includes(tokens[j]?.value)) {
+    j += 1;
+    if (tokens[j - 1].value === 'throws' && tokens[j]?.value === '(') j = skipGroup(tokens, j, '(', ')');
+  }
+  return j;
+}
+
 /**
- * The generic clause and normalized parameter clause of a func whose name ends just before
- * tokens[i], so overloads with different labels or types get different keys while a
+ * Skips one type (or an integer generic argument) starting at tokens[i]; returns the index after
+ * it. Following the type grammar ends a bodyless requirement before the next declaration, and
+ * lets class be a constraint.
+ */
+function skipType(tokens, i) {
+  const at = (j) => tokens[j]?.value;
+  let j = i;
+  while (TYPE_PREFIXES.has(at(j)) || at(j)?.startsWith('@')) j += 1;
+  if (at(j) === '(') j = skipGroup(tokens, j, '(', ')');
+  else if (at(j) === '[') j = skipGroup(tokens, j, '[', ']');
+  else if (/^[-\d]$/.test(at(j) ?? '')) while (/^[-\d]$/.test(at(j) ?? '')) j += 1;
+  else j += 1;
+  for (;;) {
+    if (at(j) === '<') j = skipGroup(tokens, j, '<', '>');
+    else if (at(j) === '?' || at(j) === '!') j += 1;
+    else if (at(j) === '.') j += 2;
+    else break;
+  }
+  if (at(j) === '&') return skipType(tokens, j + 1);
+  const arrow = skipEffects(tokens, j);
+  if (at(arrow) === '-' && at(arrow + 1) === '>') return skipType(tokens, arrow + 2);
+  return j;
+}
+
+/** The sorted requirements of the where clause after a parameter clause ending at tokens[i], if any. */
+function whereRequirements(tokens, i) {
+  let j = skipEffects(tokens, i);
+  if (tokens[j]?.value === '-' && tokens[j + 1]?.value === '>') j = skipType(tokens, j + 2);
+  if (tokens[j]?.value !== 'where') return [];
+  const requirements = [];
+  do {
+    const start = j + 1;
+    j = skipType(tokens, start);
+    while (tokens[j]?.value === ':' || tokens[j]?.value === '=') j += 1;
+    j = skipType(tokens, j);
+    requirements.push(
+      tokens
+        .slice(start, j)
+        .map((t) => t.value)
+        .join(' '),
+    );
+  } while (tokens[j]?.value === ',');
+  return requirements.sort();
+}
+
+/**
+ * The generic clause, normalized parameter clause and where clause of a func whose name ends just
+ * before tokens[i], so overloads with different labels, types or constraints get different keys while a
  * same-signature #else implementation keeps the same key.
  */
 function signatureAt(tokens, i) {
@@ -429,7 +501,9 @@ function signatureAt(tokens, i) {
   const end = skipGroup(tokens, start, '(', ')');
   const generics = tokens.slice(i, start).map((t) => t.value);
   const parameters = splitParameters(tokens.slice(start + 1, end - 1)).map(normalizeParameter);
-  return generics.join(' ') + '(' + parameters.join(' , ') + ')';
+  const requirements = whereRequirements(tokens, end);
+  const where = requirements.length > 0 ? ' where ' + requirements.join(' , ') : '';
+  return generics.join(' ') + '(' + parameters.join(' , ') + ')' + where;
 }
 
 /**
