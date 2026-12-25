@@ -6,8 +6,9 @@
  * - Conditional compilation blocks are tracked with a stack through their matching #endif.
  * - Only code is analyzed: comments and string literal text are blanked, while string
  *   interpolation expressions are kept.
- * - Besides the fixed iOS 27.1 UIKit list, every func/type declared inside an SDK guard
- *   (and not also declared outside one) is tracked, so calls to SDK-only helpers are checked.
+ * - Besides the fixed iOS 27.1 UIKit list, every func/type declared inside an SDK guard is
+ *   tracked, so calls to SDK-only helpers are checked. A call is accepted when a fallback
+ *   declaration exists in every older SDK build that compiles the call.
  *
  * Usage: node scripts/check-ios-sdk-guards.mjs
  */
@@ -29,6 +30,8 @@ export const IOS_271_SYMBOLS = [
   'verticalBarCompressionBehavior',
   'setNeedsUpdateOfVerticalBarConfiguration',
   'systemTraitsAffectingVerticalBarEdge',
+  // Swift name of the Objective-C childViewControllerForPreferredVerticalBarBehavior property.
+  'childForPreferredVerticalBarBehavior',
   'childViewControllerForPreferredVerticalBarBehavior',
   'preferredVerticalBarBehavior',
 ];
@@ -41,13 +44,10 @@ const DIRECTIVE = /^\s*#(if|elseif|else|endif)\b(.*)$/;
 const compact = (text) => text.replace(/\s+/g, '');
 const SDK_GUARD_COMPACT = compact(SDK_GUARD);
 
-/** Whole-identifier match, or a literal dotted type name such as UIBarButtonItem.AxisBehavior. */
+/** Whole-identifier match, also for a dotted type name such as UIBarButtonItem.AxisBehavior. */
 function symbolMatcher(name) {
-  if (name.includes('.')) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(escaped);
-  }
-  return new RegExp('\\b' + name + '\\b');
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('\\b' + escaped + '\\b');
 }
 
 /** Removes parentheses that wrap the whole expression, e.g. ((a)) becomes a. */
@@ -105,6 +105,91 @@ function impliesSdkGuard(expr) {
 
 export function isSdkCondition(condition) {
   return condition !== null && impliesSdkGuard(compact(condition));
+}
+
+const CONDITION_ATOM = /[A-Za-z_]\w*(?:\([^()]*\))?/g;
+const VERSION_ATOM = /^(swift|compiler)\((>=|<)([\d.]+)\)$/;
+
+/** Value of a condition atom that is the same in every build of this iOS-only plugin, else undefined. */
+function constantAtom(atom) {
+  if (atom === 'true' || atom === 'canImport(UIKit)') return true;
+  if (atom === 'false') return false;
+  const platform = /^os\((\w+)\)$/.exec(atom);
+  return platform ? platform[1] === 'iOS' : undefined;
+}
+
+/** Rewrites compiler(<X) as the negation of compiler(>=X), so both forms share one atom. */
+function versionAtom(atom) {
+  const match = VERSION_ATOM.exec(atom);
+  return match?.[2] === '<' ? { atom: match[1] + '(>=' + match[3] + ')', negated: true } : { atom, negated: false };
+}
+
+/** Evaluates a compact condition in a build, given as a map from condition atom to its value. */
+function evaluateCondition(expr, build) {
+  const e = stripOuterParens(expr);
+  const disjuncts = splitTopLevel(e, '||');
+  if (disjuncts.length > 1) return disjuncts.some((part) => evaluateCondition(part, build));
+  const conjuncts = splitTopLevel(e, '&&');
+  if (conjuncts.length > 1) return conjuncts.every((part) => evaluateCondition(part, build));
+  if (e.startsWith('!')) return !evaluateCondition(e.slice(1), build);
+  const { atom, negated } = versionAtom(e);
+  return (constantAtom(atom) ?? build.get(atom) ?? false) !== negated;
+}
+
+function compareVersions(a, b) {
+  const [left, right] = [a, b].map((version) => version.split('.').map(Number));
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const difference = (left[i] ?? 0) - (right[i] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+/** False when a build claims compiler(>=6.4) without compiler(>=6.2), which cannot happen. */
+function isPossibleBuild(build) {
+  const versions = [...build].flatMap(([atom, value]) => {
+    const match = VERSION_ATOM.exec(atom);
+    return match ? [{ tool: match[1], version: match[3], value }] : [];
+  });
+  return !versions.some(
+    (high) =>
+      high.value &&
+      versions.some((low) => !low.value && low.tool === high.tool && compareVersions(low.version, high.version) <= 0),
+  );
+}
+
+/**
+ * True when code under the use conditions compiles in some build without the iOS 27.1 SDK in
+ * which none of the fallback declarations exist. Conditions are lists of { expr, value } that
+ * must all hold (see branchConditions). Every combination of the condition atoms is tried.
+ */
+function lacksFallback(use, fallbacks) {
+  const atoms = new Set();
+  for (const { expr } of [use, ...fallbacks].flat()) {
+    for (const [match] of expr.matchAll(CONDITION_ATOM)) {
+      const { atom } = versionAtom(match);
+      if (atom !== SDK_GUARD_COMPACT && constantAtom(atom) === undefined) atoms.add(atom);
+    }
+  }
+  const names = [...atoms];
+  const build = new Map([[SDK_GUARD_COMPACT, false]]);
+  const holds = (conditions) => conditions.every(({ expr, value }) => evaluateCondition(expr, build) === value);
+  const search = (index) => {
+    if (index === names.length) return isPossibleBuild(build) && holds(use) && !fallbacks.some(holds);
+    return [true, false].some((value) => {
+      build.set(names[index], value);
+      return search(index + 1);
+    });
+  };
+  return search(0);
+}
+
+/** What must hold for the current branches to compile: own conditions true, earlier siblings false. */
+function branchConditions(stack) {
+  return stack.flatMap(({ condition, earlier }) => [
+    ...earlier.map((expr) => ({ expr: compact(expr), value: false })),
+    ...(condition === null ? [] : [{ expr: compact(condition), value: true }]),
+  ]);
 }
 
 /**
@@ -228,7 +313,7 @@ export function codeOnly(source) {
   return out.join('');
 }
 
-/** Calls visit(text, lineNo, guarded) for each non-directive code line; returns directive problems. */
+/** Calls visit(text, lineNo, guarded, conditions) for each non-directive code line; returns directive problems. */
 function walkLines(source, file, visit) {
   const problems = [];
   const stack = [];
@@ -240,14 +325,16 @@ function walkLines(source, file, visit) {
       if (directive) {
         const [, kind, rest] = directive;
         if (kind === 'if') {
-          stack.push({ condition: rest, line: lineNo });
+          stack.push({ condition: rest, earlier: [], line: lineNo });
         } else if (kind === 'endif') {
           if (stack.length === 0) problems.push(file + ':' + lineNo + ': #endif without matching #if');
           else stack.pop();
         } else if (stack.length === 0) {
           problems.push(file + ':' + lineNo + ': #' + kind + ' without matching #if');
         } else {
-          stack[stack.length - 1].condition = kind === 'elseif' ? rest : null;
+          const frame = stack[stack.length - 1];
+          if (frame.condition !== null) frame.earlier.push(frame.condition);
+          frame.condition = kind === 'elseif' ? rest : null;
         }
         return;
       }
@@ -255,6 +342,7 @@ function walkLines(source, file, visit) {
         text,
         lineNo,
         stack.some((frame) => isSdkCondition(frame.condition)),
+        branchConditions(stack),
       );
     });
   for (const frame of stack) problems.push(file + ':' + frame.line + ': #if without matching #endif');
@@ -303,9 +391,35 @@ function skipGroup(tokens, i, open, close) {
   return tokens.length;
 }
 
+/** Splits the tokens of a parameter list on its top-level commas. */
+function splitParameters(tokens) {
+  const parameters = [[]];
+  let depth = 0;
+  tokens.forEach(({ value }, i) => {
+    const isArrow = value === '>' && tokens[i - 1]?.value === '-';
+    if ('([{<'.includes(value)) depth += 1;
+    else if (')]}>'.includes(value) && !isArrow) depth -= 1;
+    if (value === ',' && depth === 0) parameters.push([]);
+    else parameters[parameters.length - 1].push(value);
+  });
+  return parameters.filter((parameter) => parameter.length > 0);
+}
+
 /**
- * The parameter clause (and generic clause) of a func whose name ends just before tokens[i],
- * written as compact text, so overloads with different parameters get different keys while a
+ * A parameter as its external label and type. The internal name is dropped, since callers never
+ * see it. Of a default value only its presence is kept, since that decides which calls compile.
+ */
+function normalizeParameter(values) {
+  const colon = values.indexOf(':');
+  const label = values.slice(0, colon).find((value) => value !== '`' && !value.startsWith('@'));
+  const type = values.slice(colon + 1);
+  const equals = type.indexOf('=');
+  return [label, ':', ...(equals === -1 ? type : [...type.slice(0, equals), '= default'])].join(' ');
+}
+
+/**
+ * The generic clause and normalized parameter clause of a func whose name ends just before
+ * tokens[i], so overloads with different labels or types get different keys while a
  * same-signature #else implementation keeps the same key.
  */
 function signatureAt(tokens, i) {
@@ -313,39 +427,41 @@ function signatureAt(tokens, i) {
   if (tokens[start]?.value === '<') start = skipGroup(tokens, start, '<', '>');
   if (tokens[start]?.value !== '(') return '';
   const end = skipGroup(tokens, start, '(', ')');
-  return tokens
-    .slice(i, end)
-    .map((t) => t.value)
-    .join(' ');
+  const generics = tokens.slice(i, start).map((t) => t.value);
+  const parameters = splitParameters(tokens.slice(start + 1, end - 1)).map(normalizeParameter);
+  return generics.join(' ') + '(' + parameters.join(' , ') + ')';
 }
 
 /**
- * Names of funcs and types declared only inside SDK guards across the given sources.
+ * Funcs and types declared inside SDK guards across the given sources, as a map from name to
+ * one list of fallbacks per guarded declaration. A fallback is an unguarded declaration in the
+ * same enclosing type with the same signature, given as its branch conditions.
  * Declarations are read from a token stream, so modifiers on earlier lines still apply.
- * Overrides are skipped (their names belong to the superclass), class used as a member
- * modifier (class func, class var, class subscript) is not a type declaration, and a name
- * is left out only when it also has an unguarded declaration in the same enclosing type with
- * the same parameter clause (a fallback). A different overload is not a fallback. Extensions share the scope of the type they extend, and an
- * unguarded declaration on an unrelated type does not count as a fallback.
+ * Overrides are skipped (their names belong to the superclass), and class used as a member
+ * modifier (class func, class var, class subscript) is not a type declaration. A different
+ * overload is not a fallback. Extensions share the scope of the type they extend, and an
+ * unguarded declaration on an unrelated type does not count as a fallback. Every function,
+ * accessor or closure body is a scope of its own, so a local func is never a fallback for a member.
  */
-export function collectGuardedDeclarations(files) {
+function collectHelpers(files) {
   const guardedKeys = new Map();
-  const openKeys = new Set();
+  const fallbacksByKey = new Map();
+  let bodyCount = 0;
   for (const { source, file } of files) {
     const tokens = [];
-    walkLines(source, file, (text, _lineNo, guarded) => {
-      for (const match of text.matchAll(TOKEN)) tokens.push({ value: match[0], guarded });
+    walkLines(source, file, (text, _lineNo, guarded, conditions) => {
+      for (const match of text.matchAll(TOKEN)) tokens.push({ value: match[0], guarded, conditions });
     });
     let isOverride = false;
     let parenDepth = 0;
     let pendingScope = null;
     const braces = [];
-    const scopeKey = (name) => [...braces.filter(Boolean), name].join('.');
+    const scopeKey = (name) => [...braces, name].join('.');
     for (let i = 0; i < tokens.length; i += 1) {
-      const { value, guarded } = tokens[i];
+      const { value, guarded, conditions } = tokens[i];
       const next = tokens[i + 1]?.value;
       if (value === '{') {
-        braces.push(pendingScope);
+        braces.push(pendingScope ?? '<body ' + (bodyCount += 1) + '>');
         pendingScope = null;
         continue;
       }
@@ -388,7 +504,7 @@ export function collectGuardedDeclarations(files) {
         if (!isOverride) {
           const key = scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
           if (guarded) guardedKeys.set(key, next);
-          else openKeys.add(key);
+          else fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), conditions]);
         }
         if (SCOPE_KEYWORDS.has(value)) pendingScope = next;
         i += 1;
@@ -396,25 +512,44 @@ export function collectGuardedDeclarations(files) {
       isOverride = false;
     }
   }
-  const names = new Set();
-  for (const [key, name] of guardedKeys) if (!openKeys.has(key)) names.add(name);
-  return [...names].sort();
+  const helpers = new Map();
+  for (const [key, name] of guardedKeys) {
+    helpers.set(name, [...(helpers.get(name) ?? []), fallbacksByKey.get(key) ?? []]);
+  }
+  return helpers;
+}
+
+/** True when a use under the given conditions can compile without the SDK and find no fallback. */
+function isUnsafeUse(declarations, conditions) {
+  return declarations.some((fallbacks) => lacksFallback(conditions, fallbacks));
+}
+
+/** Sorted names of the SDK guarded funcs and types that an unconditional use cannot rely on. */
+export function collectGuardedDeclarations(files) {
+  return [...collectHelpers(files)]
+    .filter(([, declarations]) => isUnsafeUse(declarations, []))
+    .map(([name]) => name)
+    .sort();
 }
 
 /**
  * Returns a list of problems for one Swift source. Each tracked reference must sit in a branch
  * whose own condition (or an enclosing branch condition) implies the UIKit SDK guard.
- * #else branches, negated guards and || conditions do not count.
+ * #else branches, negated guards and || conditions do not count. A use of a helper (see
+ * collectHelpers) is also accepted when a fallback covers it.
  */
-export function analyzeSource(source, file = '<source>', extraSymbols = []) {
+export function analyzeSource(source, file = '<source>', helpers = new Map()) {
   const matchers = [
     ...IOS_271_SYMBOLS.map((name) => [name, symbolMatcher(name)]),
     // A declaration of a tracked helper name is not a reference to it (e.g. an unrelated type's
     // own unguarded method with the same name), so only uses are matched.
-    ...extraSymbols.map((name) => [
-      name,
-      new RegExp('(?<!\\b(?:func|class|struct|enum|protocol|typealias|actor)\\s+)\\b' + name + '\\b'),
-    ]),
+    ...[...helpers.keys()]
+      .sort()
+      .map((name) => [
+        name,
+        new RegExp('(?<!\\b(?:func|class|struct|enum|protocol|typealias|actor)\\s+)\\b' + name + '\\b'),
+        helpers.get(name),
+      ]),
     ...IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('\\.\\s*' + name + '\\b')]),
   ];
   // Swift allows a line break after the dot of a member access (traitCollection.\n verticalBarEdge),
@@ -422,14 +557,14 @@ export function analyzeSource(source, file = '<source>', extraSymbols = []) {
   const splitMembers = IOS_271_MEMBERS.map((name) => ['.' + name, new RegExp('^\\s*' + name + '\\b')]);
   const problems = [];
   let previousEndsWithDot = false;
-  const directiveProblems = walkLines(source, file, (text, lineNo, guarded) => {
+  const directiveProblems = walkLines(source, file, (text, lineNo, guarded, conditions) => {
     const endsWithDot = previousEndsWithDot;
     if (text.trim() !== '') previousEndsWithDot = /\.\s*$/.test(text);
     if (guarded) return;
     const report = (name) =>
       problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
-    for (const [name, re] of matchers) {
-      if (re.test(text)) report(name);
+    for (const [name, re, declarations] of matchers) {
+      if (re.test(text) && (!declarations || isUnsafeUse(declarations, conditions))) report(name);
     }
     if (endsWithDot) {
       for (const [name, re] of splitMembers) {
@@ -442,8 +577,8 @@ export function analyzeSource(source, file = '<source>', extraSymbols = []) {
 
 /** Analyzes several sources together, tracking helpers declared inside SDK guards in any of them. */
 export function analyzeSources(files) {
-  const extra = collectGuardedDeclarations(files);
-  return files.flatMap(({ source, file }) => analyzeSource(source, file, extra));
+  const helpers = collectHelpers(files);
+  return files.flatMap(({ source, file }) => analyzeSource(source, file, helpers));
 }
 
 function listSwiftFiles(dir) {

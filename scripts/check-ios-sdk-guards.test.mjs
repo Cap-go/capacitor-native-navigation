@@ -5,6 +5,8 @@ import path from 'node:path';
 
 import { analyzeSource, analyzeSources, codeOnly, collectGuardedDeclarations } from './check-ios-sdk-guards.mjs';
 
+const SDK_IF = '#if canImport(UIKit, _version: 9127.0.85)';
+
 describe('check-ios-sdk-guards', () => {
   it('rejects a compiler-only use after a closed nested SDK guard', () => {
     const source = [
@@ -282,6 +284,151 @@ describe('check-ios-sdk-guards', () => {
     const problems = analyzeSources(files);
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain('B.swift:2: iOS 27.1-only symbol sdkHelper');
+  });
+
+  it('matches a dotted type name on identifier boundaries only', () => {
+    expect(analyzeSource('let a = UIBarButtonItem.AxisBehaviorExtra.none')).toEqual([]);
+    expect(analyzeSource('let b = MyUIBarButtonItem.AxisBehavior.none')).toEqual([]);
+    expect(analyzeSource('let c: UIBarButtonItem.AxisBehavior = value')).toHaveLength(1);
+  });
+
+  it('rejects the Swift name of the preferred vertical bar child property', () => {
+    const source = 'let child = controller.childForPreferredVerticalBarBehavior';
+    const problems = analyzeSource(source);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('iOS 27.1-only symbol childForPreferredVerticalBarBehavior');
+  });
+
+  /** Declares guardedDecl under the SDK guard with fallbackDecl under #else, both in class A. */
+  const withElse = (guardedDecl, fallbackDecl) => [
+    {
+      file: 'A.swift',
+      source: ['class A {', SDK_IF, guardedDecl, '#else', fallbackDecl, '#endif', '}'].join('\n'),
+    },
+  ];
+
+  it('ignores internal parameter names when matching a fallback', () => {
+    for (const [guardedDecl, fallbackDecl] of [
+      ['func sdkHelper(_ value: Int) {}', 'func sdkHelper(_ other: Int) {}'],
+      ['func sdkHelper(at index: Int, _ a: [String: Int]) {}', 'func sdkHelper(at i: Int, _ b: [String: Int]) {}'],
+      ['func sdkHelper(value: Int) {}', 'func sdkHelper(value number: Int) {}'],
+      ['func sdkHelper(_ f: (Int, Int) -> Void, _ n: Int) {}', 'func sdkHelper(_ g: (Int, Int) -> Void, _ m: Int) {}'],
+      ['func sdkHelper(_ value: Int = 1) {}', 'func sdkHelper(_ other: Int = 2) {}'],
+    ]) {
+      const files = [
+        ...withElse(guardedDecl, fallbackDecl),
+        { file: 'B.swift', source: 'func use(a: A) { a.sdkHelper(1) }' },
+      ];
+      expect(analyzeSources(files)).toEqual([]);
+    }
+  });
+
+  it('keeps overloads with different labels or types separate', () => {
+    for (const [guardedDecl, fallbackDecl] of [
+      ['func sdkHelper(value: Int) {}', 'func sdkHelper(other: Int) {}'],
+      ['func sdkHelper(value: Int) {}', 'func sdkHelper(_ value: Int) {}'],
+      ['func sdkHelper(_ value: Int) {}', 'func sdkHelper(_ value: String) {}'],
+      ['func sdkHelper(_ a: Int, _ b: Int) {}', 'func sdkHelper(_ a: Int) {}'],
+      ['func sdkHelper<T: P>(_ value: T) {}', 'func sdkHelper<T: Q>(_ value: T) {}'],
+      ['func sdkHelper(_ value: Int = 1) {}', 'func sdkHelper(_ value: Int) {}'],
+    ]) {
+      expect(collectGuardedDeclarations(withElse(guardedDecl, fallbackDecl))).toEqual(['sdkHelper']);
+    }
+  });
+
+  it('does not treat a local func as a fallback for a guarded member', () => {
+    const files = [
+      {
+        file: 'A.swift',
+        source: [
+          'class A {',
+          SDK_IF,
+          '  func sdkHelper() {}',
+          '#endif',
+          '  func run() {',
+          '    func sdkHelper() {}',
+          '  }',
+          '}',
+        ].join('\n'),
+      },
+      { file: 'B.swift', source: ['#if compiler(>=6.4)', 'A().sdkHelper()', '#endif'].join('\n') },
+    ];
+    const problems = analyzeSources(files);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('B.swift:2: iOS 27.1-only symbol sdkHelper');
+  });
+
+  it('tracks a guarded local func and accepts its #else fallback in the same body', () => {
+    const local = (fallback) => [
+      {
+        file: 'A.swift',
+        source: ['func run() {', SDK_IF, 'func sdkLocal() {}', ...fallback, '#endif', 'sdkLocal()', '}'].join('\n'),
+      },
+    ];
+    expect(analyzeSources(local([]))).toHaveLength(1);
+    expect(analyzeSources(local(['#else', 'func sdkLocal() {}']))).toEqual([]);
+  });
+
+  describe('fallback branch conditions', () => {
+    const declare = (...rest) => [SDK_IF, 'func sdkHelper() {}', ...rest];
+    const check = (declaration, use) =>
+      analyzeSources([
+        { file: 'A.swift', source: declaration.join('\n') },
+        { file: 'B.swift', source: use.join('\n') },
+      ]);
+    const use = ['sdkHelper()'];
+
+    it('rejects an unconditional use of a helper whose fallback is DEBUG-only', () => {
+      for (const declaration of [
+        declare('#elseif DEBUG', 'func sdkHelper() {}', '#endif'),
+        declare('#else', '#if DEBUG', 'func sdkHelper() {}', '#endif', '#endif'),
+        declare('#endif', '#if DEBUG', 'func sdkHelper() {}', '#endif'),
+      ]) {
+        const problems = check(declaration, use);
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toContain('B.swift:1: iOS 27.1-only symbol sdkHelper');
+      }
+    });
+
+    it('accepts fallbacks that together cover every older SDK build', () => {
+      for (const declaration of [
+        declare('#else', 'func sdkHelper() {}', '#endif'),
+        declare('#elseif DEBUG', 'func sdkHelper() {}', '#else', 'func sdkHelper() {}', '#endif'),
+        declare('#endif', '#if !canImport(UIKit, _version: 9127.0.85)', 'func sdkHelper() {}', '#endif'),
+        ['#if os(iOS)', ...declare('#else', 'func sdkHelper() {}', '#endif'), '#endif'],
+        declare(
+          '#elseif compiler(>=6.2)',
+          'func sdkHelper() {}',
+          '#elseif compiler(<6.2)',
+          'func sdkHelper() {}',
+          '#endif',
+        ),
+      ]) {
+        expect(check(declaration, use)).toEqual([]);
+      }
+    });
+
+    it('accepts a conditional fallback only where the use has a matching condition', () => {
+      const debugOnly = declare('#elseif DEBUG', 'func sdkHelper() {}', '#endif');
+      expect(check(debugOnly, ['#if DEBUG', ...use, '#endif'])).toEqual([]);
+      expect(check(debugOnly, ['#if DEBUG', '#else', ...use, '#endif'])).toHaveLength(1);
+      const newCompiler = declare('#elseif compiler(>=6.2)', 'func sdkHelper() {}', '#endif');
+      expect(check(newCompiler, ['#if compiler(>=6.4)', ...use, '#endif'])).toEqual([]);
+      expect(check(newCompiler, ['#if compiler(>=6.0)', ...use, '#endif'])).toHaveLength(1);
+    });
+  });
+
+  it('rejects the bridge view controller override behind compiler(>=6.4)', () => {
+    const dir = path.join(import.meta.dir, '../ios/Sources/NativeNavigationPlugin');
+    const read = (file) => ({ file, source: fs.readFileSync(path.join(dir, file), 'utf8') });
+    const plugin = read('NativeNavigationPlugin.swift');
+    const bridge = read('NativeNavigationBridgeViewController.swift');
+    expect(analyzeSources([plugin, bridge])).toEqual([]);
+    const regressed = { ...bridge, source: bridge.source.replace(SDK_IF, '#if compiler(>=6.4)') };
+    expect(regressed.source).not.toBe(bridge.source);
+    const problems = analyzeSources([plugin, regressed]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('iOS 27.1-only symbol childForPreferredVerticalBarBehavior');
   });
 
   it('rejects a member split after a trailing dot outside the SDK guard', () => {
