@@ -3357,9 +3357,10 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         return []
     }
 
-    private func notifyVerticalBarChange(_ insets: [String: Any]) {
-        let edge = insets["verticalBarEdge"] as? String
-        let active = cachedRail.isVertical && !NativeNavigationVerticalBarPreference.disabled
+    /// Reports the measured rail, not the requested `verticalBarBehavior`: UIKit can keep a rail
+    /// that was asked to be disabled, for example when the app is built with the iOS 27.0 SDK.
+    func notifyVerticalBarChange(edge: String?, rail: NativeNavigationVerticalRail) {
+        let active = rail.isVertical
         guard edge != lastReportedVerticalBarEdge || active != lastReportedVerticalBarActive else {
             return
         }
@@ -3840,7 +3841,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         let insets = currentInsets()
         scrollLayoutHarnessLastPushedNavbarHeight = insets["navbarHeight"] as? CGFloat ?? 0
         notifyListeners("safeAreaChanged", data: ["insets": insets])
-        notifyVerticalBarChange(insets)
+        notifyVerticalBarChange(edge: insets["verticalBarEdge"] as? String, rail: cachedRail)
         applyTabbarEdgeBlur(tabbarHeight: insets["tabbarHeight"] as? CGFloat ?? 0)
         applyNavbarEdgeBlur(navbarHeight: insets["navbarHeight"] as? CGFloat ?? 0)
         pullToRefresh.updateTopInset(pullToRefreshTopInset())

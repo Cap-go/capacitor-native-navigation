@@ -387,6 +387,48 @@ describe('check-ios-sdk-guards', () => {
       }
     });
 
+    /** Like check, for a guarded extension that needs Derived and a fallback that needs Base. */
+    const checkInherited = (declarations) =>
+      analyzeSources([
+        { file: 'P.swift', source: declarations.join('\n') },
+        {
+          file: 'A.swift',
+          source: [
+            SDK_IF,
+            'extension A where T: Derived { func sdkHelper() {} }',
+            '#else',
+            'extension A where T: Base { func sdkHelper() {} }',
+            '#endif',
+          ].join('\n'),
+        },
+        { file: 'B.swift', source: 'func use() { A().sdkHelper() }' },
+      ]);
+
+    it('accepts a fallback that needs only a base of the guarded constraint', () => {
+      for (const declarations of [
+        ['protocol Base {}', 'protocol Derived: Base {}'],
+        ['protocol Base {}', 'protocol Middle: Other & Base {}', 'public protocol Derived: Other, Middle {}'],
+        ['class Base {}', 'final class Derived<T>: Base {}'],
+        ['protocol Base {}', '#if DEBUG', 'protocol Derived: Base {}', '#else', 'protocol Derived: Base {}', '#endif'],
+      ]) {
+        expect(checkInherited(declarations)).toEqual([]);
+      }
+    });
+
+    it('rejects a fallback that needs more than the guarded constraint inherits', () => {
+      for (const declarations of [
+        ['protocol Base {}', 'protocol Derived {}'],
+        ['protocol Derived {}', 'protocol Base: Derived {}'],
+        ['protocol Base {}', 'protocol Derived: Other where Item: Base {}'],
+        ['protocol Base {}', 'protocol Derived: Box<Base> {}'],
+        ['protocol Loop: Derived {}', 'protocol Derived: Loop {}'],
+        // The inheritance has to hold in every older SDK build.
+        ['protocol Base {}', '#if DEBUG', 'protocol Derived: Base {}', '#else', 'protocol Derived {}', '#endif'],
+      ]) {
+        expect(checkInherited(declarations)).toHaveLength(1);
+      }
+    });
+
     it('accepts a fallback whose extension needs the same or less', () => {
       for (const [guardedHeader, fallbackHeader] of [
         ['extension A where T: P', 'extension A where T: P'],
@@ -401,6 +443,71 @@ describe('check-ios-sdk-guards', () => {
         expect(check(guardedHeader, fallbackHeader)).toEqual([]);
       }
     });
+  });
+
+  it('includes effects and the result type in the signature of a helper', () => {
+    for (const [guardedDecl, fallbackDecl] of [
+      ['func sdkHelper() -> Int { 1 }', 'func sdkHelper() async -> Int { 1 }'],
+      ['func sdkHelper() {}', 'func sdkHelper() throws {}'],
+      ['func sdkHelper() throws(A) {}', 'func sdkHelper() throws(B) {}'],
+      ['func sdkHelper() -> Int { 1 }', 'func sdkHelper() -> String { "" }'],
+      ['func sdkHelper() -> Int { 1 }', 'func sdkHelper() {}'],
+    ]) {
+      const files = [
+        ...withElse(guardedDecl, fallbackDecl),
+        { file: 'B.swift', source: 'func use(a: A) { a.sdkHelper() }' },
+      ];
+      const problems = analyzeSources(files);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('B.swift:1: iOS 27.1-only symbol sdkHelper');
+      expect(collectGuardedDeclarations(withElse(guardedDecl, guardedDecl))).toEqual([]);
+    }
+    expect(collectGuardedDeclarations(withElse('func sdkHelper() -> Void {}', 'func sdkHelper() {}'))).toEqual([]);
+    expect(collectGuardedDeclarations(withElse('func sdkHelper() -> () {}', 'func sdkHelper() {}'))).toEqual([]);
+  });
+
+  it('distinguishes static and instance helpers when matching a fallback', () => {
+    for (const [guardedDecl, fallbackDecl] of [
+      ['static func sdkHelper() {}', 'func sdkHelper() {}'],
+      ['func sdkHelper() {}', 'static func sdkHelper() {}'],
+      ['class func sdkHelper() {}', 'func sdkHelper() {}'],
+      ['func sdkHelper() {}', 'public static\nfunc sdkHelper() {}'],
+      // The modifiers of one declaration do not carry over to the next.
+      ['static func sdkHelper() {}', 'static var a = 1\nfunc sdkHelper() {}'],
+      ['static func sdkHelper() {}', 'static func other() {}\nfunc sdkHelper() {}'],
+      ['static func sdkHelper() {}', 'let kind = Kind.static\nfunc sdkHelper() {}'],
+    ]) {
+      expect(collectGuardedDeclarations(withElse(guardedDecl, fallbackDecl))).toEqual(['sdkHelper']);
+    }
+    for (const [guardedDecl, fallbackDecl] of [
+      ['static func sdkHelper() {}', 'public static func sdkHelper() {}'],
+      ['class func sdkHelper() {}', 'static func sdkHelper() {}'],
+      ['static func sdkHelper() {}', '@available(iOS 16, *) static func sdkHelper() {}'],
+    ]) {
+      expect(collectGuardedDeclarations(withElse(guardedDecl, fallbackDecl))).toEqual([]);
+    }
+  });
+
+  it('does not read a keyword used as a name or label as a declaration', () => {
+    for (const line of [
+      'let kind = Kind.extension',
+      'g(extension: 1)',
+      'g(1, extension: 1)',
+      'func g(extension value: Int)',
+      'case `extension`',
+      'let kind = Kind.override',
+      'let kind = Kind.class',
+    ]) {
+      const files = [
+        { file: 'A.swift', source: [SDK_IF, line, 'func sdkHelper() {}', '#endif', 'struct S {}'].join('\n') },
+        { file: 'B.swift', source: 'func use() { sdkHelper() }' },
+      ];
+      expect(collectGuardedDeclarations(files)).toContain('sdkHelper');
+      expect(analyzeSources(files)).toHaveLength(1);
+    }
+    // A postfix range ends its line with a dot, but the next declaration is not a member of it.
+    const afterRange = [SDK_IF, 'let range = 0...', 'func sdkHelper() {}', '#endif'].join('\n');
+    expect(collectGuardedDeclarations([{ file: 'A.swift', source: afterRange }])).toEqual(['sdkHelper']);
   });
 
   it('ends the signature of a bodyless requirement before the next declaration', () => {

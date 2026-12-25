@@ -14,11 +14,13 @@ final class NativeNavigationIOS271CompileGuardTests: XCTestCase {
         if #available(iOS 27.1, *) {
             let controller = NativeNavigationTabContentController()
             _ = controller.view
-            let behavior = controller.preferredVerticalBarBehavior
-            XCTAssertEqual(
-                behavior,
-                NativeNavigationVerticalBarPreference.disabled ? .disabled : .automatic
-            )
+            let originalPreference = NativeNavigationVerticalBarPreference.disabled
+            defer { NativeNavigationVerticalBarPreference.disabled = originalPreference }
+
+            NativeNavigationVerticalBarPreference.disabled = false
+            XCTAssertEqual(controller.preferredVerticalBarBehavior, .automatic)
+            NativeNavigationVerticalBarPreference.disabled = true
+            XCTAssertEqual(controller.preferredVerticalBarBehavior, .disabled)
         }
     }
     #endif

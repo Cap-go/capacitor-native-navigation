@@ -470,6 +470,9 @@ function skipType(tokens, i) {
   return j;
 }
 
+/** Splits the text of a protocol composition such as P & Q, ignoring any & inside brackets. */
+const splitComposition = (text) => text.split(/ & (?![^(<[]*[)>\]])/);
+
 /**
  * The sorted requirements of the where clause starting at tokens[i], or none if there is no where.
  * T: P & Q counts as the two requirements T: P and T: Q.
@@ -490,7 +493,7 @@ function whereRequirements(tokens, i) {
     const subject = text(start, j);
     const typeStart = j;
     j = skipType(tokens, j);
-    for (const part of text(typeStart, j).split(/ & (?![^(<[]*[)>\]])/)) requirements.push(subject + ' ' + part);
+    for (const part of splitComposition(text(typeStart, j))) requirements.push(subject + ' ' + part);
   } while (tokens[j]?.value === ',');
   return requirements.sort();
 }
@@ -528,10 +531,70 @@ function extensionHeader(tokens, i) {
   return { name, requirements, open };
 }
 
+/** The types a class or protocol whose name ends just before tokens[i] inherits from or conforms to. */
+function inheritedTypes(tokens, i) {
+  let j = tokens[i]?.value === '<' ? skipGroup(tokens, i, '<', '>') : i;
+  if (tokens[j]?.value !== ':') return [];
+  const types = [];
+  do {
+    const start = j + 1;
+    j = skipType(tokens, start);
+    const text = tokens
+      .slice(start, j)
+      .map((t) => t.value)
+      .join(' ');
+    types.push(...splitComposition(text));
+  } while (tokens[j]?.value === ',');
+  return types;
+}
+
 /**
- * The generic clause, normalized parameter clause and where clause of a func whose name ends just
- * before tokens[i], so overloads with different labels, types or constraints get different keys while a
- * same-signature #else implementation keeps the same key.
+ * True when a declaration with the given requirements also meets the wanted one: it is listed, or
+ * it is T: Base while T: Derived is listed and Derived inherits from Base.
+ */
+function meetsRequirement(wanted, requirements, basesOf) {
+  const reached = new Set(requirements);
+  for (const requirement of reached) {
+    const [subject, type] = requirement.split(' : ');
+    for (const base of (type && basesOf.get(type)) || []) reached.add(subject + ' : ' + base);
+  }
+  return reached.has(wanted);
+}
+
+/** Maps each type to the bases it has in every build without the iOS 27.1 SDK. */
+function basesInOlderBuilds(inheritance) {
+  const basesOf = new Map();
+  for (const [type, bases] of inheritance) {
+    basesOf.set(
+      type,
+      [...bases].filter(([, declarations]) => !lacksFallback([], declarations)).map(([base]) => base),
+    );
+  }
+  return basesOf;
+}
+
+/** True for an identifier that can name a declared type, so not for a keyword that starts a declaration. */
+function isTypeName(value) {
+  const isKeyword = TYPE_KEYWORDS.has(value) || MEMBER_KEYWORDS.has(value) || MODIFIERS.has(value);
+  return /^[A-Za-z_]\w*$/.test(value ?? '') && !isKeyword;
+}
+
+/**
+ * True for a keyword used as a member name (Kind.extension), quoted name, label (g(extension: 1))
+ * or constraint (T: class), so not as the start or modifier of a declaration.
+ */
+function isPlainName(tokens, i) {
+  const at = (j) => tokens[j]?.value;
+  const isMember = at(i - 1) === '.' && at(i - 2) !== '.';
+  const isQuoted = at(i - 1) === '`' && at(i + 1) === '`';
+  const isConstraint = at(i) === 'class' && at(i - 1) === ':' && !isTypeName(at(i + 1));
+  return isMember || isQuoted || isConstraint || ['(', ','].includes(at(i - 1)) || at(i + 1) === ':';
+}
+
+/**
+ * The generic clause, normalized parameter clause, effects, result type and where clause of a func
+ * whose name ends just before tokens[i], so overloads that differ in any of them get different keys
+ * while a same-signature #else implementation keeps the same key.
  */
 function signatureAt(tokens, i) {
   let start = i;
@@ -540,9 +603,15 @@ function signatureAt(tokens, i) {
   const end = skipGroup(tokens, start, '(', ')');
   const generics = tokens.slice(i, start).map((t) => t.value);
   const parameters = splitParameters(tokens.slice(start + 1, end - 1)).map(normalizeParameter);
-  const requirements = whereRequirements(tokens, skipResult(tokens, end));
+  const resultEnd = skipResult(tokens, end);
+  const result = tokens
+    .slice(end, resultEnd)
+    .map((t) => t.value)
+    .join(' ')
+    .replace(/ ?- > (?:Void|\( \))$/, '');
+  const requirements = whereRequirements(tokens, resultEnd);
   const where = requirements.length > 0 ? ' where ' + requirements.join(' , ') : '';
-  return generics.join(' ') + '(' + parameters.join(' , ') + ')' + where;
+  return generics.join(' ') + '(' + parameters.join(' , ') + ') ' + result + where;
 }
 
 /**
@@ -553,13 +622,15 @@ function signatureAt(tokens, i) {
  * Overrides are skipped (their names belong to the superclass), and class used as a member
  * modifier (class func, class var, class subscript) is not a type declaration. A different
  * overload is not a fallback. Extensions share the scope of the type they extend, but one in a
- * constrained extension is a fallback only for a declaration that needs the same constraints. An
+ * constrained extension is a fallback only for a declaration whose constraints imply its own. A
+ * static func and an instance func are not fallbacks for each other. An
  * unguarded declaration on an unrelated type does not count as a fallback. Every function,
  * accessor or closure body is a scope of its own, so a local func is never a fallback for a member.
  */
 function collectHelpers(files) {
   const guardedDeclarations = [];
   const fallbacksByKey = new Map();
+  const inheritance = new Map();
   let bodyCount = 0;
   for (const { source, file } of files) {
     const tokens = [];
@@ -567,6 +638,7 @@ function collectHelpers(files) {
       for (const match of text.matchAll(TOKEN)) tokens.push({ value: match[0], guarded, conditions });
     });
     let isOverride = false;
+    let isStatic = false;
     let parenDepth = 0;
     let pendingScope = null;
     const braces = [];
@@ -595,38 +667,58 @@ function collectHelpers(files) {
         }
         continue;
       }
+      if (isPlainName(tokens, i)) {
+        isOverride = false;
+        isStatic = false;
+        continue;
+      }
       if (value === 'override') {
         isOverride = true;
         continue;
       }
-      if (MODIFIERS.has(value)) continue;
+      if (MODIFIERS.has(value)) {
+        isStatic ||= value === 'static';
+        continue;
+      }
       if (value === 'class' && next && (MODIFIERS.has(next) || MEMBER_KEYWORDS.has(next) || next === 'func')) {
+        isStatic = true;
         continue;
       }
       if (value === 'extension' && next) {
         const { name, requirements, open } = extensionHeader(tokens, i + 1);
         pendingScope = { name, requirements };
         isOverride = false;
+        isStatic = false;
         i = open - 1;
         continue;
       }
       if (TYPE_KEYWORDS.has(value) && next && /^[A-Za-z_]\w*$/.test(next)) {
         if (!isOverride) {
-          const key = scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
+          const kind = isStatic ? 'static ' : '';
+          const key = kind + scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
           const requirements = braces.flatMap((scope) => scope.requirements);
           if (guarded) guardedDeclarations.push({ key, name: next, requirements });
           else fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), { conditions, requirements }]);
+        }
+        if (braces.length === 0 && (value === 'protocol' || value === 'class')) {
+          const bases = inheritance.get(next) ?? new Map();
+          for (const base of inheritedTypes(tokens, i + 2)) {
+            bases.set(base, [...(bases.get(base) ?? []), conditions]);
+          }
+          inheritance.set(next, bases);
         }
         if (SCOPE_KEYWORDS.has(value)) pendingScope = { name: next, requirements: [] };
         i += 1;
       }
       isOverride = false;
+      isStatic = false;
     }
   }
+  const basesOf = basesInOlderBuilds(inheritance);
   const helpers = new Map();
   for (const { key, name, requirements } of guardedDeclarations) {
     const fallbacks = (fallbacksByKey.get(key) ?? [])
-      .filter((fallback) => fallback.requirements.every((requirement) => requirements.includes(requirement)))
+      .filter((fallback) => fallback.requirements.every((wanted) => meetsRequirement(wanted, requirements, basesOf)))
       .map((fallback) => fallback.conditions);
     helpers.set(name, [...(helpers.get(name) ?? []), fallbacks]);
   }
