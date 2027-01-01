@@ -627,25 +627,29 @@ function signatureAt(tokens, i) {
  * unguarded declaration on an unrelated type does not count as a fallback. Every function,
  * accessor or closure body is a scope of its own, so a local func is never a fallback for a member.
  */
-function collectHelpers(files) {
+function collectHelpers(files, scopesByFile = new Map()) {
   const guardedDeclarations = [];
   const fallbacksByKey = new Map();
   const inheritance = new Map();
   let bodyCount = 0;
   for (const { source, file } of files) {
     const tokens = [];
-    walkLines(source, file, (text, _lineNo, guarded, conditions) => {
-      for (const match of text.matchAll(TOKEN)) tokens.push({ value: match[0], guarded, conditions });
+    const scopes = new Map();
+    scopesByFile.set(file, scopes);
+    walkLines(source, file, (text, lineNo, guarded, conditions) => {
+      for (const match of text.matchAll(TOKEN))
+        tokens.push({ value: match[0], guarded, conditions, lineNo, column: match.index });
     });
     let isOverride = false;
     let isStatic = false;
-    let fileScoped = false;
+    let access = null;
     let parenDepth = 0;
     let pendingScope = null;
     const braces = [];
     const scopeKey = (name) => [...braces.map((scope) => scope.name), name].join('.');
     for (let i = 0; i < tokens.length; i += 1) {
-      const { value, guarded, conditions } = tokens[i];
+      const { value, guarded, conditions, lineNo, column } = tokens[i];
+      if (braces.length && /^[A-Za-z_]/.test(value)) scopes.set(lineNo + ':' + column, scopeKey(''));
       const next = tokens[i + 1]?.value;
       if (value === '{') {
         braces.push(pendingScope ?? { name: '<body ' + (bodyCount += 1) + '>', requirements: [] });
@@ -671,7 +675,7 @@ function collectHelpers(files) {
       if (isPlainName(tokens, i)) {
         isOverride = false;
         isStatic = false;
-        fileScoped = false;
+        access = null;
         continue;
       }
       if (value === 'override') {
@@ -680,7 +684,7 @@ function collectHelpers(files) {
       }
       if (MODIFIERS.has(value)) {
         isStatic ||= value === 'static';
-        fileScoped ||= value === 'private' || value === 'fileprivate';
+        if (['private', 'fileprivate', 'internal', 'package', 'public', 'open'].includes(value)) access = value;
         continue;
       }
       if (value === 'class' && next && (MODIFIERS.has(next) || MEMBER_KEYWORDS.has(next) || next === 'func')) {
@@ -689,10 +693,11 @@ function collectHelpers(files) {
       }
       if (value === 'extension' && next) {
         const { name, requirements, open } = extensionHeader(tokens, i + 1);
-        pendingScope = { name, requirements, fileScoped };
+        // A private extension defaults its members to file scope, unless explicitly overridden.
+        pendingScope = { name, requirements, defaultFileScope: access === 'private' || access === 'fileprivate' };
         isOverride = false;
         isStatic = false;
-        fileScoped = false;
+        access = null;
         i = open - 1;
         continue;
       }
@@ -701,11 +706,21 @@ function collectHelpers(files) {
           const kind = isStatic ? 'static ' : '';
           const key = kind + scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
           const requirements = braces.flatMap((scope) => scope.requirements);
+          const privateScope = access === 'private' && braces.length ? scopeKey('') : braces.at(-1)?.privateScope;
+          const fileScoped =
+            access === 'private' ||
+            access === 'fileprivate' ||
+            (!access && braces.at(-1)?.defaultFileScope) ||
+            braces.at(-1)?.fileScoped;
+          if (SCOPE_KEYWORDS.has(value)) pendingScope = { name: next, requirements: [], fileScoped, privateScope };
           if (guarded) guardedDeclarations.push({ key, name: next, requirements });
           else {
             // Neither private nor fileprivate declarations can satisfy a use in a different file.
-            const localFile = fileScoped || braces.some((scope) => scope.fileScoped) ? file : undefined;
-            fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), { conditions, requirements, localFile }]);
+            const localFile = fileScoped ? file : undefined;
+            fallbacksByKey.set(key, [
+              ...(fallbacksByKey.get(key) ?? []),
+              { conditions, requirements, localFile, privateScope },
+            ]);
           }
         }
         if (braces.length === 0 && (value === 'protocol' || value === 'class')) {
@@ -715,12 +730,11 @@ function collectHelpers(files) {
           }
           inheritance.set(next, bases);
         }
-        if (SCOPE_KEYWORDS.has(value)) pendingScope = { name: next, requirements: [], fileScoped };
         i += 1;
       }
       isOverride = false;
       isStatic = false;
-      fileScoped = false;
+      access = null;
     }
   }
   const basesOf = basesInOlderBuilds(inheritance);
@@ -735,12 +749,13 @@ function collectHelpers(files) {
 }
 
 /** True when a use under the given conditions can compile without the SDK and find no fallback. */
-function isUnsafeUse(declarations, conditions, file) {
+function isUnsafeUse(declarations, conditions, file, scope = '') {
   return declarations.some((fallbacks) =>
     lacksFallback(
       conditions,
       fallbacks
         .filter(({ localFile }) => localFile === undefined || localFile === file)
+        .filter(({ privateScope }) => !privateScope || scope.startsWith(privateScope))
         .map((fallback) => fallback.conditions),
     ),
   );
@@ -760,7 +775,7 @@ export function collectGuardedDeclarations(files) {
  * #else branches, negated guards and || conditions do not count. A use of a helper (see
  * collectHelpers) is also accepted when a fallback covers it.
  */
-export function analyzeSource(source, file = '<source>', helpers = new Map()) {
+export function analyzeSource(source, file = '<source>', helpers = new Map(), scopes = new Map()) {
   const matchers = [
     ...IOS_271_SYMBOLS.map((name) => [name, symbolMatcher(name)]),
     // A declaration of a tracked helper name is not a reference to it (e.g. an unrelated type's
@@ -785,8 +800,12 @@ export function analyzeSource(source, file = '<source>', helpers = new Map()) {
     carry = /(?:\b\w+\s*)?\.?\s*$/.exec(joined)[0].trimEnd() + ' ';
     if (guarded) return;
     for (const [name, re, declarations] of matchers) {
-      const isUsed = [...joined.matchAll(re)].some((match) => match.index + match[0].length > carried);
-      if (!isUsed || (declarations && !isUnsafeUse(declarations, conditions, file))) continue;
+      const unsafe = [...joined.matchAll(re)].some((match) => {
+        if (match.index + match[0].length <= carried) return false;
+        const scope = scopes.get(lineNo + ':' + (match.index - carried));
+        return !declarations || isUnsafeUse(declarations, conditions, file, scope);
+      });
+      if (!unsafe) continue;
       problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
     }
   });
@@ -795,8 +814,9 @@ export function analyzeSource(source, file = '<source>', helpers = new Map()) {
 
 /** Analyzes several sources together, tracking helpers declared inside SDK guards in any of them. */
 export function analyzeSources(files) {
-  const helpers = collectHelpers(files);
-  return files.flatMap(({ source, file }) => analyzeSource(source, file, helpers));
+  const scopes = new Map();
+  const helpers = collectHelpers(files, scopes);
+  return files.flatMap(({ source, file }) => analyzeSource(source, file, helpers, scopes.get(file)));
 }
 
 function listSwiftFiles(dir) {

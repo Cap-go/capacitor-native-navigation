@@ -236,6 +236,26 @@ describe('check-ios-sdk-guards', () => {
     expect(analyzeSources([caller, { file: 'B.swift', source }])).toEqual([]);
   });
 
+  it('limits private member fallbacks to the declaring type and its same-file extensions', () => {
+    const source = [
+      'struct Rail {}',
+      'extension Rail {',
+      SDK_IF,
+      'func sample() {}',
+      '#else',
+      'private func sample() {}',
+      '#endif',
+      'func use() { sample() }',
+      '}',
+      'extension Rail { func again() { sample() } }',
+    ].join('\n');
+    const check = (caller) => analyzeSources([{ file: 'Rail.swift', source: source + '\n' + caller }]);
+    expect(check('')).toEqual([]);
+    expect(check('func outside() { Rail().sample() }')).toHaveLength(1);
+    expect(check('struct Other { func use() { Rail().sample() } }')).toHaveLength(1);
+    expect(check('extension Rail { func ok() { sample() } }; func bad() { Rail().sample() }')).toHaveLength(1);
+  });
+
   it('does not let an unguarded method on another type hide an SDK-only helper', () => {
     const files = [
       {
