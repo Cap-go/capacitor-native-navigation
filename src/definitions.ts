@@ -345,7 +345,8 @@ export interface NativeNavigationConfigureOptions {
    * stay put, such as video or a calculator. The preference starts as
    * `automatic`. Omitting this option on a later `configure` call keeps the
    * current preference, so a screen that selected `disabled` stays disabled
-   * until another call passes `automatic`. iOS 27.1+.
+   * until another call passes `automatic`. Applying the preference requires
+   * iOS 27.1+ and the iOS 27.1+ SDK. Older SDK builds only store it.
    *
    * @since 8.14.0
    */
@@ -1163,14 +1164,16 @@ export interface NativeNavigationInsets {
 
   /**
    * Fold and occlusion rectangles reported by iOS, in the root view's points.
-   * Empty when the device has no reserved regions.
+   * Empty when the device has no reserved regions or the app was built
+   * with an SDK older than iOS 27.1.
    *
    * @since 8.14.0
    */
   reservedRegions?: NativeNavigationReservedRegion[];
 
   /**
-   * Latest hinge sample. `null` when the device has no hinge. Angle updates
+   * Latest hinge sample. `null` when the device has no hinge or the app
+   * was built with an SDK older than iOS 27.1. Angle updates
    * are delivered on `hingeChanged` and are not pushed through this snapshot
    * on every tick.
    *
@@ -1492,6 +1495,7 @@ export interface NativeNavigationPlugin {
 
   /**
    * Fired when the iPhone Duo hinge changes, or when hinge updates stop.
+   * Requires iOS 27.1+ and the iOS 27.1+ SDK.
    * Prefer `hinge.status` over `hinge.angle` when a coarse pose is enough.
    *
    * @since 8.14.0
