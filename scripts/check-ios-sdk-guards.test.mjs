@@ -203,6 +203,39 @@ describe('check-ios-sdk-guards', () => {
     expect(problems[0]).toContain('B.swift:2: iOS 27.1-only symbol installHingeObserver');
   });
 
+  it('only credits file-scoped fallbacks in the file containing the call', () => {
+    const caller = { file: 'A.swift', source: 'struct A {}\nfunc use() { A().sdkHelper() }' };
+    for (const fallback of [
+      'extension A { fileprivate func sdkHelper() {} }',
+      'extension A { private func sdkHelper() {} }',
+      'fileprivate extension A { func sdkHelper() {} }',
+      'private extension A { func sdkHelper() {} }',
+      'fileprivate\nextension A { static func other() {}\nfunc sdkHelper() {} }',
+    ]) {
+      const source = [SDK_IF, 'extension A { func sdkHelper() {} }', '#else', fallback, '#endif'].join('\n');
+      const problems = analyzeSources([caller, { file: 'B.swift', source }]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain('A.swift:2: iOS 27.1-only symbol sdkHelper');
+    }
+    for (const fallback of [
+      'extension A { fileprivate func sdkHelper() {} }',
+      'fileprivate extension A { func sdkHelper() {} }',
+    ]) {
+      const source = [caller.source, SDK_IF, 'extension A { func sdkHelper() {} }', '#else', fallback, '#endif'].join(
+        '\n',
+      );
+      expect(analyzeSources([{ file: 'A.swift', source }])).toEqual([]);
+    }
+    const source = [
+      SDK_IF,
+      'extension A { func sdkHelper() {} }',
+      '#else',
+      'extension A { fileprivate func other() {}\nfunc sdkHelper() {} }',
+      '#endif',
+    ].join('\n');
+    expect(analyzeSources([caller, { file: 'B.swift', source }])).toEqual([]);
+  });
+
   it('does not let an unguarded method on another type hide an SDK-only helper', () => {
     const files = [
       {

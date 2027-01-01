@@ -639,6 +639,7 @@ function collectHelpers(files) {
     });
     let isOverride = false;
     let isStatic = false;
+    let fileScoped = false;
     let parenDepth = 0;
     let pendingScope = null;
     const braces = [];
@@ -670,6 +671,7 @@ function collectHelpers(files) {
       if (isPlainName(tokens, i)) {
         isOverride = false;
         isStatic = false;
+        fileScoped = false;
         continue;
       }
       if (value === 'override') {
@@ -678,6 +680,7 @@ function collectHelpers(files) {
       }
       if (MODIFIERS.has(value)) {
         isStatic ||= value === 'static';
+        fileScoped ||= value === 'private' || value === 'fileprivate';
         continue;
       }
       if (value === 'class' && next && (MODIFIERS.has(next) || MEMBER_KEYWORDS.has(next) || next === 'func')) {
@@ -686,9 +689,10 @@ function collectHelpers(files) {
       }
       if (value === 'extension' && next) {
         const { name, requirements, open } = extensionHeader(tokens, i + 1);
-        pendingScope = { name, requirements };
+        pendingScope = { name, requirements, fileScoped };
         isOverride = false;
         isStatic = false;
+        fileScoped = false;
         i = open - 1;
         continue;
       }
@@ -698,7 +702,11 @@ function collectHelpers(files) {
           const key = kind + scopeKey(next) + (value === 'func' ? signatureAt(tokens, i + 2) : '');
           const requirements = braces.flatMap((scope) => scope.requirements);
           if (guarded) guardedDeclarations.push({ key, name: next, requirements });
-          else fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), { conditions, requirements }]);
+          else {
+            // Neither private nor fileprivate declarations can satisfy a use in a different file.
+            const localFile = fileScoped || braces.some((scope) => scope.fileScoped) ? file : undefined;
+            fallbacksByKey.set(key, [...(fallbacksByKey.get(key) ?? []), { conditions, requirements, localFile }]);
+          }
         }
         if (braces.length === 0 && (value === 'protocol' || value === 'class')) {
           const bases = inheritance.get(next) ?? new Map();
@@ -707,33 +715,41 @@ function collectHelpers(files) {
           }
           inheritance.set(next, bases);
         }
-        if (SCOPE_KEYWORDS.has(value)) pendingScope = { name: next, requirements: [] };
+        if (SCOPE_KEYWORDS.has(value)) pendingScope = { name: next, requirements: [], fileScoped };
         i += 1;
       }
       isOverride = false;
       isStatic = false;
+      fileScoped = false;
     }
   }
   const basesOf = basesInOlderBuilds(inheritance);
   const helpers = new Map();
   for (const { key, name, requirements } of guardedDeclarations) {
-    const fallbacks = (fallbacksByKey.get(key) ?? [])
-      .filter((fallback) => fallback.requirements.every((wanted) => meetsRequirement(wanted, requirements, basesOf)))
-      .map((fallback) => fallback.conditions);
+    const fallbacks = (fallbacksByKey.get(key) ?? []).filter((fallback) =>
+      fallback.requirements.every((wanted) => meetsRequirement(wanted, requirements, basesOf)),
+    );
     helpers.set(name, [...(helpers.get(name) ?? []), fallbacks]);
   }
   return helpers;
 }
 
 /** True when a use under the given conditions can compile without the SDK and find no fallback. */
-function isUnsafeUse(declarations, conditions) {
-  return declarations.some((fallbacks) => lacksFallback(conditions, fallbacks));
+function isUnsafeUse(declarations, conditions, file) {
+  return declarations.some((fallbacks) =>
+    lacksFallback(
+      conditions,
+      fallbacks
+        .filter(({ localFile }) => localFile === undefined || localFile === file)
+        .map((fallback) => fallback.conditions),
+    ),
+  );
 }
 
 /** Sorted names of the SDK guarded funcs and types that an unconditional use cannot rely on. */
 export function collectGuardedDeclarations(files) {
   return [...collectHelpers(files)]
-    .filter(([, declarations]) => isUnsafeUse(declarations, []))
+    .filter(([, declarations]) => files.some(({ file }) => isUnsafeUse(declarations, [], file)))
     .map(([name]) => name)
     .sort();
 }
@@ -770,7 +786,7 @@ export function analyzeSource(source, file = '<source>', helpers = new Map()) {
     if (guarded) return;
     for (const [name, re, declarations] of matchers) {
       const isUsed = [...joined.matchAll(re)].some((match) => match.index + match[0].length > carried);
-      if (!isUsed || (declarations && !isUnsafeUse(declarations, conditions))) continue;
+      if (!isUsed || (declarations && !isUnsafeUse(declarations, conditions, file))) continue;
       problems.push(file + ':' + lineNo + ': iOS 27.1-only symbol ' + name + ' is not inside #if ' + SDK_GUARD);
     }
   });
