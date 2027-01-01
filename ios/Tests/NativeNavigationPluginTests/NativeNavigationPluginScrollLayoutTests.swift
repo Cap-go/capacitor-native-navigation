@@ -9,6 +9,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
     /// Drives `additionalSafeAreaInsets` in the harness only; assertions use measured layout.
     private let harnessSafeAreaTop: CGFloat = 59
     private var webViewLoadObserverRetention = [WebViewLoadObserver]()
+    private var harnessBridgeRetention = [ScrollLayoutTestBridge]()
 
     func testNavbarScrollCollapseLayoutThroughPlugin() throws {
         let fixture = try makeWindowFixture()
@@ -26,9 +27,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         XCTAssertEqual(container.bounds.size.height, revealedSize.height, accuracy: 0.01)
         XCTAssertEqual(container.center.x, expectedCenter.x, accuracy: 0.5)
         XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
-        let hideDistance = plugin.scrollLayout_navbarHideDistance(from: container)
-        XCTAssertGreaterThan(hideDistance, 40)
-        XCTAssertEqual(container.transform.ty, -hideDistance, accuracy: 0.01)
+        assertNavbarCollapsed(fixture)
         let collapsedBlurHeight = plugin.scrollLayout_lastPushedNavbarBlurHeight()
         XCTAssertEqual(collapsedBlurHeight, 0, accuracy: 0.01)
 
@@ -44,6 +43,32 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         let revealedBlurHeight = try awaitEdgeBlurOverlayHeight(plugin: plugin, webView: fixture.webView)
         XCTAssertGreaterThan(revealedBlurHeight, collapsedBlurHeight)
         XCTAssertGreaterThan(revealedBlurHeight, collapsedBlurHeight + 40)
+    }
+
+    func testLayoutChromeDuringAnimatedCollapseKeepsCenterStable() throws {
+        let fixture = try makeWindowFixture()
+        let plugin = fixture.plugin
+        let container = fixture.container
+        let expectedCenter = fixture.revealedContainerCenter
+
+        plugin.scrollLayout_setCollapsed(true, animated: true)
+        plugin.scrollLayout_layoutChrome()
+        XCTAssertEqual(container.center.x, expectedCenter.x, accuracy: 0.5)
+        XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
+        assertNavbarCollapsed(fixture)
+    }
+
+    private func assertNavbarCollapsed(_ fixture: WindowFixture, file: StaticString = #filePath, line: UInt = #line) {
+        let container = fixture.container
+        XCTAssertEqual(container.alpha, 0, accuracy: 0.01, file: file, line: line)
+        if UIAccessibility.isReduceMotionEnabled {
+            XCTAssertEqual(container.transform.ty, 0, accuracy: 0.01, file: file, line: line)
+        } else {
+            let hideDistance = fixture.plugin.scrollLayout_navbarHideDistance(from: container)
+            XCTAssertGreaterThan(hideDistance, 40, file: file, line: line)
+            let expectedSlide = fixture.revealedNavbarInsetHeight - fixture.plugin.scrollLayout_lastNotifiedNavbarHeight()
+            XCTAssertEqual(container.transform.ty, -expectedSlide, accuracy: 0.01, file: file, line: line)
+        }
     }
 
     func testAnimatedRevealNotifiesInsetsBeforeAnimationEnds() throws {
@@ -77,15 +102,20 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         let expectedCenter = fixture.revealedContainerCenter
 
         plugin.scrollLayout_setCollapsed(true)
+        // Exercise the sliding collapse even when Reduce Motion makes the navbar fade in place.
+        let hideDistance = fixture.revealedNavbarInsetHeight - plugin.scrollLayout_lastNotifiedNavbarHeight()
+        container.transform = CGAffineTransform(translationX: 0, y: -hideDistance)
         plugin.scrollLayout_applyLegacyMainFrameAssignment(revealedContainerSize: fixture.revealedContainerSize)
-        plugin.scrollLayout_updateInsetsAndNotify()
-        drainMainQueue(for: 0.1)
-
         XCTAssertNotEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
+
+        // The inset update runs layoutChrome() and repairs the legacy frame assignment.
+        plugin.scrollLayout_updateInsetsAndNotify()
+        XCTAssertEqual(container.center.y, expectedCenter.y, accuracy: 0.5)
     }
 
     override func tearDown() {
         webViewLoadObserverRetention.removeAll()
+        harnessBridgeRetention.removeAll()
         super.tearDown()
     }
 
@@ -143,7 +173,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
         )
 
         let plugin = NativeNavigationPlugin()
-        plugin.scrollLayout_prepareHarness(
+        let harnessBridge = plugin.scrollLayout_prepareHarness(
             rootView: rootView,
             windowHost: host,
             webView: webView,
@@ -151,6 +181,7 @@ final class NativeNavigationPluginScrollLayoutTests: XCTestCase {
             safeAreaTop: harnessSafeAreaTop,
             drain: drainMainQueue(for:)
         )
+        harnessBridgeRetention.append(harnessBridge)
         plugin.scrollLayout_updateInsetsAndNotify()
         drainMainQueue(for: 0.2)
 
