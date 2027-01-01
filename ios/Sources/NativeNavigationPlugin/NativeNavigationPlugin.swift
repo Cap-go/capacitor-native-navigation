@@ -3308,7 +3308,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
             return
         }
         didInstallDuoObservers = true
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         installVerticalBarTraitObserver()
         installHingeObserver()
         #endif
@@ -3323,7 +3323,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     #endif
 
     private func requestVerticalBarUpdate() {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *) {
             bridge?.viewController?.setNeedsUpdateOfVerticalBarConfiguration()
             tabBarController?.setNeedsUpdateOfVerticalBarConfiguration()
@@ -3333,7 +3333,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func traitVerticalBarEdge() -> String? {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *) {
             switch bridge?.viewController?.traitCollection.verticalBarEdge {
             case .leading:
@@ -3349,7 +3349,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func reservedRegionPayload() -> [[String: Any]] {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *), let view = bridge?.viewController?.view {
             return duoReservedRegions(in: view)
         }
@@ -3357,9 +3357,10 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         return []
     }
 
-    private func notifyVerticalBarChange(_ insets: [String: Any]) {
-        let edge = insets["verticalBarEdge"] as? String
-        let active = cachedRail.isVertical && !NativeNavigationVerticalBarPreference.disabled
+    /// Reports the measured rail, not the requested `verticalBarBehavior`: UIKit can keep a rail
+    /// that was asked to be disabled, for example when the app is built with the iOS 27.0 SDK.
+    func notifyVerticalBarChange(edge: String?, rail: NativeNavigationVerticalRail) {
+        let active = rail.isVertical
         guard edge != lastReportedVerticalBarEdge || active != lastReportedVerticalBarActive else {
             return
         }
@@ -3579,7 +3580,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func applyBarButtonAxis(_ axis: String, to item: UIBarButtonItem) {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         guard #available(iOS 27.1, *) else {
             return
         }
@@ -3595,7 +3596,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
     }
 
     private func applyVerticalBarCompression(to item: UINavigationItem) {
-        #if compiler(>=6.4)
+        #if canImport(UIKit, _version: 9127.0.85)
         guard #available(iOS 27.1, *) else {
             return
         }
@@ -3696,7 +3697,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         }
     }
 
-    #if compiler(>=6.4)
+    #if canImport(UIKit, _version: 9127.0.85)
     @available(iOS 27.1, *)
     private func duoReservedRegions(in view: UIView) -> [[String: Any]] {
         let regions = view.reservedRegions(kind: .division) + view.reservedRegions(kind: .occlusion)
@@ -3840,7 +3841,7 @@ public class NativeNavigationPlugin: CAPPlugin, CAPBridgedPlugin, UITabBarContro
         let insets = currentInsets()
         scrollLayoutHarnessLastPushedNavbarHeight = insets["navbarHeight"] as? CGFloat ?? 0
         notifyListeners("safeAreaChanged", data: ["insets": insets])
-        notifyVerticalBarChange(insets)
+        notifyVerticalBarChange(edge: insets["verticalBarEdge"] as? String, rail: cachedRail)
         applyTabbarEdgeBlur(tabbarHeight: insets["tabbarHeight"] as? CGFloat ?? 0)
         applyNavbarEdgeBlur(navbarHeight: insets["navbarHeight"] as? CGFloat ?? 0)
         pullToRefresh.updateTopInset(pullToRefreshTopInset())
@@ -4895,7 +4896,7 @@ final class NativeNavigationTabContentController: UIViewController {
     private weak var hostedWebView: UIView?
     private var snapshotPlaceholder: UIView?
 
-    #if compiler(>=6.4)
+    #if canImport(UIKit, _version: 9127.0.85)
     @available(iOS 27.1, *)
     override var preferredVerticalBarBehavior: UIVerticalBarBehavior {
         NativeNavigationVerticalBarPreference.disabled ? .disabled : .automatic
